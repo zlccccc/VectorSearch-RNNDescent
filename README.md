@@ -130,6 +130,7 @@ ctest --test-dir build -R RecallTest --output-on-failure
 - v1.0 归档 SIFT、GIST 的跨设备和多线程结果，以及邻居缓存、候选去重和线程绑核实验。[v1.0 Experiments](benchmark/v1.0experiments/README.md)
 - v1.1 记录批量调度重构前的性能基线，以及紧凑邻接存储、批量算距和大页的同图对照。[v1.1 Experiments](benchmark/v1.1experiments/README.md)
 - v2.0 记录相对 v1.1 的 1M、100K 封板结果，以及批大小、线程数和查询排序对吞吐的影响。 [v2.0 封板对照与实验](benchmark/v2.0experiments/README.md#封板性能对照)
+- v2.3 记录 OpenMP 默认配置下 SIFT1M 和 GIST1M 的无增删查询性能。 [v2.3 百万级查询基线](benchmark/v2.3experiments/README.md)
 
 ### 随机向量
 

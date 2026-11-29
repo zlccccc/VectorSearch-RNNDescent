@@ -10,7 +10,11 @@ namespace rnndescent {
 namespace {
 
 void validate_finite(const float *data, std::size_t count) {
-    if (count != 0 && !std::all_of(data, data + count, [](float value) { return std::isfinite(value); }))
+    // A bitwise reduction lets the compiler vectorize the check.
+    int all_finite = 1;
+    for (std::size_t i = 0; i < count; ++i)
+        all_finite &= std::isfinite(data[i]);
+    if (!all_finite)
         throw std::invalid_argument("mutable index vectors must contain finite values");
 }
 
