@@ -320,7 +320,7 @@ TEST(BenchmarkDataTest, UsesCommonSearchSettingsForCustomDatasets) {
         }
 
         auto config = parse({"--base", base, "--query", query, "--topk", "5", "--repeat", "1",
-                             "--warmup-topk", "0", "--output-iter", "0", "--refine-max", "20"});
+                             "--output-iter", "0", "--refine-max", "20"});
         ASSERT_NO_THROW(benchmark::run_dataset_benchmark(config));
         std::ifstream report(tmp.path / "results" / "latest.txt");
         ASSERT_TRUE(report);

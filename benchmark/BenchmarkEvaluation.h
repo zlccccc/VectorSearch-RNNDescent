@@ -24,7 +24,7 @@ using std::sort;
 using std::unordered_set;
 using std::vector;
 
-inline float calc_l2_sqr(const vector<float> &lhs, int lhs_idx, const vector<float> &rhs, int rhs_idx, int dim) {
+inline float calc_l2_sqr(const float *lhs, int lhs_idx, const vector<float> &rhs, int rhs_idx, int dim) {
     float res = 0.0f;
     const size_t lhs_offset = 1ULL * lhs_idx * dim;
     const size_t rhs_offset = 1ULL * rhs_idx * dim;
@@ -49,7 +49,7 @@ inline void randvector(std::mt19937 &rng, vector<float> &data, int row_idx, int 
     }
 }
 
-inline vector<pair<float, int>> exact_topk(const vector<float> &dataset, const vector<float> &query, int query_idx, int data_size, int dim, int topk) {
+inline vector<pair<float, int>> exact_topk(const float *dataset, const vector<float> &query, int query_idx, int data_size, int dim, int topk) {
     priority_queue<pair<float, int>> heap;
     for (int i = 0; i < data_size; i++) {
         const float dist = calc_l2_sqr(dataset, i, query, query_idx, dim);
@@ -75,7 +75,7 @@ inline vector<pair<float, int>> exact_topk(const vector<float> &dataset, const v
     return result;
 }
 
-inline void print_sample_results(const vector<float> &dataset, const vector<float> &query, const vector<int> &result,
+inline void print_sample_results(const float *dataset, const vector<float> &query, const vector<int> &result,
                                  const vector<float> &solution_distances, int dim, int topk, int output_iter) {
     const int query_count = (int)query.size() / dim;
     for (int i = 0; i < min(output_iter, query_count); i++) {
@@ -93,7 +93,7 @@ inline void print_sample_results(const vector<float> &dataset, const vector<floa
     }
 }
 
-inline AccuracyStats evaluate_accuracy_exact(const vector<float> &dataset, const vector<float> &query, const vector<int> &result,
+inline AccuracyStats evaluate_accuracy_exact(const float *dataset, const vector<float> &query, const vector<int> &result,
                                              const vector<float> &solution_distances, int data_size, int dim, int topk, int checked_queries) {
     const int query_count = (int)query.size() / dim;
     checked_queries = min(query_count, checked_queries);
@@ -143,7 +143,7 @@ inline AccuracyStats evaluate_accuracy_exact(const vector<float> &dataset, const
     return stats;
 }
 
-inline AccuracyStats evaluate_accuracy_with_gt(const vector<float> &dataset, const vector<float> &query, const GroundTruth &gt, const vector<int> &result,
+inline AccuracyStats evaluate_accuracy_with_gt(const float *dataset, const vector<float> &query, const GroundTruth &gt, const vector<int> &result,
                                                const vector<float> &solution_distances, int dim, int topk) {
     const int query_count = min((int)query.size() / dim, gt.rows);
     const int recall_k = min(topk, gt.width);

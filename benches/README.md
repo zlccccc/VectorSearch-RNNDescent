@@ -6,12 +6,12 @@
 
 近期 QPS、Recall 和性能复测命令见 [Benchmark 性能基准](../benchmark/README.md)。
 
-| 数据集 | 底库规模 | 原始维度 | 准备方式 |
-|---|---:|---:|---|
-| SIFT Small | 10,000 | 128 | 下载 `siftsmall` |
-| SIFT1M | 1,000,000 | 128 | 下载 `sift` |
-| GIST1M | 1,000,000 | 960 | 下载 `gist` |
-| SIFT100K | 100,000 | 128 | 自行准备底库子集和相匹配的 ground truth |
+| 数据集 | 目录名与预设名 | 底库条数 | 原始维度 | 准备方式 |
+|---|---|---:|---:|---|
+| SIFT Small | `siftsmall` | 10,000 | 128 | 下载脚本 |
+| SIFT100K | `sift100k` | 100,000 | 128 | 准备 SIFT1M 子集及对应的精确近邻 |
+| SIFT1M | `sift` | 1,000,000 | 128 | 下载脚本 |
+| GIST1M | `gist` | 1,000,000 | 960 | 下载脚本 |
 
 下载示例：
 
@@ -51,11 +51,11 @@ sh benches/download_dataset.sh gist
 **GIST1M 可从显式的 PCA64 配置开始测量。**
 
 ~~~bash
-OMP_NUM_THREADS=16 OPENBLAS_NUM_THREADS=1 OMP_DYNAMIC=FALSE \
+OPENBLAS_NUM_THREADS=1 \
   RESULT_DIR=benches/results/gist-pca64 \
   ./build/algorithm --dataset-dir benches/datasets/gist --repeat 7 \
   --search-L 768 --rerank-candidates 768 \
-  --pca-out 64 --neighbor-pool-gb 4 --warmup-topk 0 --output-iter 0
+  --pca-out 64 --neighbor-pool-gb 4 --output-iter 0
 ~~~
 
 这组参数沿用 GIST 建图预设，默认先用原始 960 维 INT8/UINT8 粗排，再对 Top32 做 FP32 精排。可单独加 `--graph-quantization uint4` 或 `--rerank-quantization uint4` 对照 4 位查图或粗排。加 `--rerank-quantization fp32` 则对图搜索送出的所有候选做 FP32 精排。根据 ground truth 调整 `--search-L`、`--rerank-candidates` 和 `--fp32-candidates`，达到目标 Recall@10 后比较 QPS。多线程建图的调度会影响图结构，记录相同种子之外，还需保存每轮的 Recall 与缓存覆盖。
@@ -68,7 +68,7 @@ OMP_NUM_THREADS=16 OPENBLAS_NUM_THREADS=1 OMP_DYNAMIC=FALSE \
 |---|---|
 | 控制台 `average test time`、`QPS` | 整批查询耗时除以查询条数，再取倒数得到吞吐量 |
 | `latency_ms[i]` | 第 i 批总查询耗时除以查询条数，单位为毫秒 |
-| `build_seconds` | 本次 `Solution::build` 的总耗时，包含配置的预热，数据文件读取另行完成 |
+| `build_seconds` | 本次 `Solution::build` 的耗时 |
 | `recall@10` | 例如 0.99 表示命中 ground truth 前 10 个 ID 的比例为 99% |
 | `avg_distance_error`、`max_distance_error` | 返回 FP32 距离与逐维平方差参考结果之间的绝对误差 |
 | `neighbors can be cached` | 实际邻居缓存覆盖率，输出在控制台日志中 |
@@ -80,6 +80,8 @@ OMP_NUM_THREADS=16 OPENBLAS_NUM_THREADS=1 OMP_DYNAMIC=FALSE \
 阶段占比、OpenMP 等待指标及 `perf` 火焰图的用法见 [查询性能剖析](../docs/development.md#查询性能剖析)。
 
 比较时记录提交、二进制、CPU、指令集、OpenMP 与 OpenBLAS 线程数、数据哈希、查询条数、PCA 维度、缓存预算和 Recall。先对齐 Recall，再汇总相邻 A/B 的 QPS 比值，能减少机器负载随时间变化的影响。
+
+稳态查询性能对照使用 OpenMP 默认调度，保留第一遍查询的日志，从第二遍起汇总。在同一张图上对同一查询批次轮换 A/B 执行顺序，取多轮配对差值的中位数。也可以用同一个版本重复跑两路，估计测量波动。
 
 ### 可复现的 SIFT 测试
 
@@ -95,9 +97,9 @@ python3 benches/run_sift.py recall benches/datasets/sift benches/results/sift-re
 | `dimensions` | 对比 128、256、512、1024 维，固定 32 个初始候选、`search_L=16`、精排上限 16 |
 | `recall` | 固定 128 维，扫描 `search_L=16,32,64,128`。初始候选数取预算和 32 的较大值，精排上限等于预算 |
 
-两种模式固定 `K0=32`、`beam-size=8`、Top 10，并关闭 PCA。默认使用 16 线程和 4 GiB 邻居池预算。每个配置独立建图 3 次，每次查询 7 遍，相邻轮倒序运行。每轮先取 7 个 QPS 的中位数，再汇报 3 轮中位数的中位值和范围。结果目录保存 `summary.csv`、可执行文件和原始底库、查询、ground truth 的 SHA-256、逐轮报告和日志。更换机器或缓存预算时，可以从报告核对实际缓存比例。
+两种模式固定 `K0=32`、`beam-size=8`、Top 10，并关闭 PCA。默认沿用运行环境的 OpenMP 线程数，建图和搜索最多使用 16 线程，邻居池预算为 4 GiB。每个配置独立建图 3 次，每次查询 7 遍，相邻轮倒序运行。每轮先取 7 个 QPS 的中位数，再汇报 3 轮中位数的中位值和范围。结果目录保存 `summary.csv`、可执行文件和原始底库、查询、ground truth 的 SHA-256、逐轮报告和日志。更换机器或缓存预算时，可以从报告核对实际缓存比例。
 
-结果目录应为新目录。用 `--binary` 指定其他构建目录的可执行文件。`--threads`、`--pool-gib`、`--builds` 和 `--repeat` 可覆盖对应默认值。
+结果目录应为新目录。用 `--binary` 指定其他构建目录的可执行文件。需要固定线程数时传 `--threads`。`--pool-gib`、`--builds` 和 `--repeat` 可覆盖对应默认值。
 
 ### 从 SIFT128 生成高维测试数据
 

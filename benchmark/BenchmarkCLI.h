@@ -40,7 +40,7 @@ inline void print_usage(const char *prog) {
     cout << "                           Use with --query-batch-size 1 to measure single-query latency\n";
     cout << "  --no-persistent-query-workers  Use OpenMP for query dispatch instead of the default worker pool\n";
     cout << "  --no-reorder-query-batch  Execute PCA query batches in input order\n";
-    cout << "  --repeat <n> --warmup-topk <k> --output-iter <n> --exact-check-queries <n>\n";
+    cout << "  --repeat <n> --output-iter <n> --exact-check-queries <n>\n";
     cout << "\nAdvanced single-query overrides:\n";
     cout << "  --worker-candidates <n>   Per-worker FP32 shortlist size (0 uses Top"
          << rnndescent::config::SearchConfig::SingleQueryLimits::default_quantized_candidates
@@ -113,8 +113,6 @@ inline BenchmarkConfig parse_args(int argc, char **argv) {
             config.output_iter = require_int(arg);
         } else if (arg == "--exact-check-queries") {
             config.exact_check_queries = require_int(arg);
-        } else if (arg == "--warmup-topk") {
-            config.warmup_topk = require_int(arg, 0);
         } else if (arg == "--S") {
             config.override_s = require_int(arg, 1);
         } else if (arg == "--R") {

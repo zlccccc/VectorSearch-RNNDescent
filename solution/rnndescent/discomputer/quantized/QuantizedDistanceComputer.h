@@ -20,6 +20,15 @@
 
 namespace rnndescent {
 
+namespace detail {
+
+inline bool parallel_base_quantization(int rows, int dimension) {
+    constexpr size_t min_parallel_elements = 32 * 1024;
+    return static_cast<size_t>(rows) * dimension >= min_parallel_elements;
+}
+
+} // namespace detail
+
 struct SignedInt8Quantization {
     using Code = int8_t;
     static constexpr int max_scale = 127;
@@ -66,7 +75,7 @@ class ByteQuantization {
     void train(const float *data, int n, int d) {
         mean.resize(d);
         float max_range = 0.0f;
-#pragma omp parallel for reduction(max : max_range)
+#pragma omp parallel for if (detail::parallel_base_quantization(n, d)) reduction(max : max_range)
         for (int k = 0; k < d; ++k) {
             float min_value = std::numeric_limits<float>::infinity();
             float max_value = -min_value;
@@ -116,17 +125,18 @@ class QuantizedDistanceComputer final : public MyDistanceComputer {
     using ParamsAllocator = std::conditional_t<Encoding::supports_cache, std::allocator<BaseParams>, AlignedAllocator<BaseParams>>;
 
   public:
+    // Bound the squared distance and all integer dot-product intermediates.
+    static constexpr int max_dimension = std::numeric_limits<int32_t>::max() / (Encoding::max_delta * Encoding::max_delta);
+
     QuantizedDistanceComputer(const float *data, int n, int d, const int *row_order = nullptr)
         : n_(n), d_(d), stride_(Encoding::base_stride(d)), query_stride_(Encoding::query_stride(stride_)) {
-        // Bound the squared distance and all integer dot-product intermediates.
-        constexpr int max_dimension = std::numeric_limits<int32_t>::max() / (Encoding::max_delta * Encoding::max_delta);
         if (d > max_dimension)
             throw std::invalid_argument("quantized vectors support at most " + std::to_string(max_dimension) + " dimensions");
         RNNDESCENT_ASSERT_MSG(data != nullptr && n > 0 && d > 0, "quantization requires a nonempty base matrix");
         encoding_.train(data, n, d);
         matrix_.resize(static_cast<size_t>(n) * stride_);
         base_params_.resize(n);
-#pragma omp parallel for
+#pragma omp parallel for if (detail::parallel_base_quantization(n, d))
         for (int i = 0; i < n; ++i) {
             const auto *source = data + static_cast<size_t>(row_order ? row_order[i] : i) * d_;
             base_params_[i] = encoding_.encode_base(source, matrix_.data() + static_cast<size_t>(i) * stride_, d_);

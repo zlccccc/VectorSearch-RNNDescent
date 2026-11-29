@@ -20,9 +20,9 @@
 `run.sh` 会从仓库根目录配置和增量构建程序。无参数时，它显式选择 `DATASET` 对应的目录，默认 `sift`。可以用完整参数指定输入。
 
 ~~~bash
-DATASET=sift100k OMP_NUM_THREADS=16 OPENBLAS_NUM_THREADS=1 ./run.sh
+DATASET=sift100k OPENBLAS_NUM_THREADS=1 ./run.sh
 BUILD_DIR=build/avx2 ./run.sh --mode random --data-size 10000 --dim 128 \
-  --test-iter 100 --repeat 3 --exact-check-queries 20 --warmup-topk 0
+  --test-iter 100 --repeat 3 --exact-check-queries 20
 ~~~
 
 ## 常用搜索参数
@@ -107,7 +107,6 @@ Benchmark 先应用通用配置，再应用数据集预设，最后应用命令�
 | CLI 参数 | 默认值 | 说明 |
 |---|---|---|
 | `--repeat` | 10 | 同一索引上的查询批次重复次数 |
-| `--warmup-topk` | 10 | 建图后用于预热的 Top K，0 跳过预热 |
 | `--output-iter` | 5 | 打印结果详情的查询数，0 只保留汇总 |
 | `--exact-check-queries` | 20 | 随机模式中做穷举校验的查询数 |
 | `--data-size` | 100000 | 随机底库条数 |
@@ -127,12 +126,12 @@ dataset 模式读取文件中的全部底库和查询行，用对应 ground trut
 | `OPENBLAS_NUM_THREADS` | 控制 OpenBLAS 自身的线程数 |
 | `OMP_DYNAMIC=FALSE` | 固定 OpenMP 请求的线程配置 |
 | `OMP_PROC_BIND`、`OMP_PLACES` | 由 OpenMP 运行时管理线程亲和性 |
-| `OMP_WAIT_POLICY` | 控制空闲 OpenMP 线程的等待策略，`run.sh` 和 `benches/run_sift.py` 默认使用 `PASSIVE` |
-| `GOMP_SPINCOUNT` | GCC libgomp 线程休眠前的自旋次数，两个启动脚本默认设为 `0` |
+| `OMP_WAIT_POLICY` | 控制空闲 OpenMP 线程的等待策略 |
+| `GOMP_SPINCOUNT` | GCC libgomp 线程休眠前的自旋次数 |
 | `DATASET` | 默认数据集目录名 |
 | `BUILD_DIR` | `run.sh` 使用的 CMake 构建目录 |
 | `RESULT_DIR` | 本次报告的输出目录 |
 
 PCA 的并行查询投影使用 `SearchConfig::num_threads` 作为线程预算。OpenBLAS 线程数仍影响 PCA 训练、底库大批投影和单线程下的整批查询投影。C++ 调用时直接设置 `BuildConfig::num_threads` 与 `SearchConfig::num_threads`，Benchmark 的 16 线程限制只作用于其参数预设过程。[PCA 投影规则](architecture.md)
 
-启动脚本默认使用被动等待并关闭 libgomp 自旋，启动前设置的环境变量优先。复测旧设置时使用 `OMP_WAIT_POLICY=ACTIVE GOMP_SPINCOUNT=16000 ./run.sh`。直接启动二进制或在宿主程序中使用索引时，由启动进程的环境决定运行时配置。[历史等待策略对照](../benchmark/v2.0experiments/single-query-wait.md)
+`run.sh` 和 SIFT 基准都继承启动进程的 OpenMP 环境，未设置的变量使用运行时默认值。SIFT 基准可用 `--threads` 覆盖 `OMP_NUM_THREADS`。复现历史等待策略对照时，可以在启动前显式设置对应变量。[历史等待策略对照](../benchmark/v2.0experiments/single-query-wait.md)

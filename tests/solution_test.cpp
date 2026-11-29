@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <array>
 #include <gmock/gmock.h>
+#include <limits>
+#include <numeric>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -17,6 +19,139 @@ namespace {
 
 using ::testing::HasSubstr;
 using ::testing::ThrowsMessage;
+
+TEST(MutableSolutionTest, AppliesBatchesAndPreservesIdsAcrossRebuildAndReset) {
+    Solution solution;
+    EXPECT_THROW(solution.insert({1.0f}), std::runtime_error);
+    rnndescent::RNNDescent::BuildConfig build;
+    build.T1 = build.T2 = 1;
+    build.num_threads = 2;
+    build.random_init = false;
+    rnndescent::RNNDescent::SearchConfig search;
+    search.num_threads = 2;
+    search.fp32_refine_max = 0;
+    search.rerank_quantization = std::nullopt;
+    solution.build(1, {0, 1, 2, 3, 4, 5}, build, search);
+    ASSERT_EQ(solution.size(), 6);
+    EXPECT_THROW(solution.insert({20, std::numeric_limits<float>::quiet_NaN()}), std::invalid_argument);
+    EXPECT_EQ(solution.size(), 6);
+    EXPECT_TRUE(solution.insert({}).empty());
+    EXPECT_THAT(solution.insert({10, 21, 30}), ::testing::ElementsAre(6, 7, 8));
+    EXPECT_EQ(solution.erase({3, 7, 3, 7, -1, 800}), 2);
+    ASSERT_EQ(solution.size(), 7);
+
+    const std::vector<float> queries{10, 30};
+    std::vector<int> ids;
+    solution.search_batch(queries, ids, 2);
+    EXPECT_THAT(ids, ::testing::ElementsAre(6, 5, 8, 6));
+    EXPECT_THAT(solution.distance_buffer(), ::testing::ElementsAre(0, 25, 0, 400));
+
+    solution.rebuild();
+    std::array<int, 16> result_ids;
+    std::array<float, 16> distances;
+    solution.search({queries.data(), 2, 1}, {result_ids.data(), distances.data(), 8});
+    EXPECT_THAT(result_ids, ::testing::ElementsAre(6, 5, 4, 2, 1, 0, 8, -1, 8, 6, 5, 4, 2, 1, 0, -1));
+    EXPECT_EQ(distances[6], 400);
+    EXPECT_EQ(distances[7], std::numeric_limits<float>::infinity());
+    solution.search({0}, ids, 4);
+    EXPECT_THAT(ids, ::testing::ElementsAre(0, 1, 2, 4));
+    EXPECT_THAT(solution.insert({40}), ::testing::ElementsAre(9));
+    EXPECT_EQ(solution.erase({0, 1, 2, 4, 5, 6, 8, 9}), 8);
+    solution.rebuild();
+    solution.search({40}, ids, 2);
+    EXPECT_THAT(ids, ::testing::ElementsAre(-1, -1));
+    EXPECT_THAT(solution.insert({42}), ::testing::ElementsAre(10));
+    solution.search({42}, ids, 2);
+    EXPECT_THAT(ids, ::testing::ElementsAre(10, -1));
+
+    solution.reset();
+    EXPECT_EQ(solution.size(), 0);
+    EXPECT_THROW(solution.search({42}, ids, 2), std::runtime_error);
+    solution.build(1);
+    EXPECT_THAT(solution.insert({42}), ::testing::ElementsAre(0));
+}
+
+TEST(MutableSolutionTest, FillsTopKWhenDeletedRowsExhaustGraphCandidates) {
+    std::vector<float> base(24);
+    std::iota(base.begin(), base.end(), 0);
+    Solution solution;
+    rnndescent::RNNDescent::BuildConfig build;
+    build.T1 = build.T2 = 1;
+    build.num_threads = 2;
+    build.random_init = false;
+    rnndescent::RNNDescent::SearchConfig search;
+    search.num_initialize = search.search_L = search.refine_max = 4;
+    search.num_threads = 2;
+    solution.build(1, base, build, search);
+    std::vector<int> deleted(20);
+    std::iota(deleted.begin(), deleted.end(), 0);
+    ASSERT_EQ(solution.erase(deleted), 20);
+
+    std::vector<int> ids;
+    solution.search_batch({0, 23}, ids, 2);
+    EXPECT_THAT(ids, ::testing::ElementsAre(20, 21, 23, 22));
+    EXPECT_THAT(solution.distance_buffer(), ::testing::ElementsAre(400, 441, 0, 1));
+
+    ASSERT_EQ(solution.erase({20}), 1);
+    solution.search({0}, ids, 2);
+    EXPECT_THAT(ids, ::testing::ElementsAre(21, 22));
+}
+
+TEST(MutableSolutionTest, ReencodesDeltaAfterInsertAndAfterDeletingAnOutlier) {
+    Solution solution;
+    rnndescent::RNNDescent::SearchConfig search;
+    search.fp32_refine_max = 1;
+    solution.build(1, {}, {}, search);
+    std::vector<int> ids;
+    EXPECT_THAT(solution.insert({0.25f, 0.75f}), ::testing::ElementsAre(0, 1));
+    solution.search({0.75f}, ids, 1);
+    EXPECT_THAT(ids, ::testing::ElementsAre(1));
+    EXPECT_THAT(solution.insert({2048}), ::testing::ElementsAre(2));
+    solution.search({0.75f}, ids, 1);
+    EXPECT_THAT(ids, ::testing::ElementsAre(0));
+    EXPECT_EQ(solution.erase({2}), 1);
+    solution.search({0.75f}, ids, 1);
+    EXPECT_THAT(ids, ::testing::ElementsAre(1));
+    EXPECT_THAT(solution.distance_buffer(), ::testing::ElementsAre(0));
+}
+
+TEST(MutableSolutionTest, UsesSmallMainSnapshotWhenPcaNeedsMoreRows) {
+    Solution solution;
+    const std::vector<float> base(6 * 8, 0);
+    solution.build(8, base, {}, {}, {true, 7});
+    EXPECT_THROW(solution.build(33287), std::invalid_argument);
+    EXPECT_THROW(solution.insert({1}), std::invalid_argument);
+    std::vector<int> ids;
+    EXPECT_THROW(solution.search(std::vector<float>(8, std::numeric_limits<float>::infinity()), ids, 1), std::invalid_argument);
+    solution.search(std::vector<float>(8), ids, 7);
+    EXPECT_THAT(ids, ::testing::ElementsAre(0, 1, 2, 3, 4, 5, -1));
+    solution.search({}, ids, 1);
+    EXPECT_TRUE(ids.empty());
+}
+
+#ifndef RNNDESCENT_HAS_UINT4_KERNEL
+TEST(MutableSolutionTest, FailedRebuildPreservesSearchableUpdates) {
+    Solution solution;
+    rnndescent::RNNDescent::BuildConfig build;
+    build.T1 = build.T2 = 1;
+    build.num_threads = 2;
+    rnndescent::RNNDescent::SearchConfig search;
+    search.num_initialize = search.search_L = search.refine_max = 8;
+    search.fp32_refine_max = 4;
+    search.rerank_quantization = rnndescent::QuantizedFormat::UInt4;
+    solution.build(1, {0, 1, 2, 3}, build, search);
+    EXPECT_THAT(solution.insert({4, 5, 6, 7, 8}), ::testing::ElementsAre(4, 5, 6, 7, 8));
+    EXPECT_EQ(solution.erase({1}), 1);
+    std::vector<int> before, after;
+    solution.search({8}, before, 9);
+    EXPECT_THROW(solution.rebuild(), std::invalid_argument);
+    EXPECT_EQ(solution.size(), 8);
+    solution.search({8}, after, 9);
+    EXPECT_THAT(after, ::testing::ElementsAre(8, 7, 6, 5, 4, 3, 2, 0, -1));
+    EXPECT_EQ(after, before);
+    EXPECT_THAT(solution.insert({9}), ::testing::ElementsAre(9));
+}
+#endif
 
 TEST(SolutionTest, BuildsSearchesAndResetsWithPcaAndCache) {
     constexpr int dim = 65;
@@ -36,10 +171,8 @@ TEST(SolutionTest, BuildsSearchesAndResetsWithPcaAndCache) {
     Solution solution;
     std::vector<int> ids;
     EXPECT_THAT([&] { solution.search(queries, ids, topk); },
-                ThrowsMessage<std::runtime_error>(HasSubstr("search called before build")));
+                ThrowsMessage<std::runtime_error>(HasSubstr("index has not been built")));
 
-    Solution::WarmupConfig warmup;
-    warmup.topk = 0;
     rnndescent::RNNDescent::BuildConfig build;
     build.T1 = 2;
     build.T2 = 2;
@@ -59,11 +192,12 @@ TEST(SolutionTest, BuildsSearchesAndResetsWithPcaAndCache) {
                                      std::pair{true, false}, std::pair{true, true}}) {
         SCOPED_TRACE(::testing::Message() << "PCA=" << pca << ", cache=" << cache);
         build.neighbor_pool_size_limit_bytes = cache ? 1 << 20 : 0;
-        solution.build(dim, base, warmup, build, search, {pca, pca ? 17 : 0});
+        solution.build(dim, base, build, search, {pca, pca ? 17 : 0});
         EXPECT_THAT([&] { solution.search({1, 2}, ids, topk); },
                     ThrowsMessage<std::runtime_error>(HasSubstr("query size must be divisible")));
-        EXPECT_THAT([&] { solution.search(queries, ids, rows + 1); },
-                    ThrowsMessage<std::runtime_error>(HasSubstr("search topk exceeds indexed point count")));
+        solution.search(queries, ids, rows + 1);
+        EXPECT_EQ(ids.back(), -1);
+        EXPECT_EQ(solution.distance_buffer().back(), std::numeric_limits<float>::infinity());
         solution.search(queries, ids, topk);
         const auto &distances = solution.distance_buffer();
         constexpr size_t queries_count = sizeof(selected) / sizeof(selected[0]);
@@ -94,8 +228,6 @@ TEST(SolutionTest, QuantizedShortlistIsNeededOnlyBelowTheCandidateBudget) {
     const auto begin = base.begin() + 7 * dimension;
     const std::vector<float> query(begin, begin + dimension);
 
-    Solution::WarmupConfig warmup;
-    warmup.topk = 0;
     rnndescent::RNNDescent::BuildConfig build;
     build.T1 = build.T2 = 1;
     build.S = build.K0 = 8;
@@ -106,7 +238,7 @@ TEST(SolutionTest, QuantizedShortlistIsNeededOnlyBelowTheCandidateBudget) {
     search.fp32_refine_max = rows;
 
     Solution solution;
-    solution.build(dimension, base, warmup, build, search);
+    solution.build(dimension, base, build, search);
     std::vector<int> ids;
     solution.search(query, ids, 1);
     EXPECT_EQ(ids, (std::vector<int>{7}));
@@ -121,7 +253,7 @@ TEST(SolutionTest, QuantizedShortlistIsNeededOnlyBelowTheCandidateBudget) {
                 ThrowsMessage<std::invalid_argument>(HasSubstr("uint4 quantization requires")));
 
     search.fp32_refine_max = rows - 1;
-    EXPECT_THAT([&] { solution.build(dimension, base, warmup, build, search); },
+    EXPECT_THAT([&] { solution.build(dimension, base, build, search); },
                 ThrowsMessage<std::invalid_argument>(HasSubstr("uint4 quantization requires")));
 #endif
 }
@@ -142,8 +274,6 @@ TEST(SolutionTest, ReorderedQueryBatchReturnsResultsInInputOrder) {
         queries.insert(queries.end(), row, row + dimension);
     }
 
-    Solution::WarmupConfig warmup;
-    warmup.topk = 0;
     rnndescent::RNNDescent::BuildConfig build;
     build.T1 = build.T2 = 1;
     build.S = build.K0 = 8;
@@ -157,11 +287,11 @@ TEST(SolutionTest, ReorderedQueryBatchReturnsResultsInInputOrder) {
     Solution baseline, ordered;
     search.single_query_threads = 4;
     search.num_threads = 8;
-    ordered.build(dimension, base, warmup, build, search, {true, 13});
+    ordered.build(dimension, base, build, search, {true, 13});
     search.reorder_query_batch = false;
     search.single_query_threads = 1;
     search.persistent_query_workers = false;
-    baseline.build(dimension, base, warmup, build, search, {true, 13});
+    baseline.build(dimension, base, build, search, {true, 13});
 
     std::vector<int> expected, actual;
     baseline.search(queries, expected, topk);
@@ -192,8 +322,6 @@ TEST(SolutionTest, ParallelSingleQueryMergesUniqueCandidatesAndResetsBetweenQuer
     for (int row = 0; row < rows; ++row)
         base[row * dimension] = static_cast<float>(row) / 8.0f;
 
-    Solution::WarmupConfig warmup;
-    warmup.topk = 0;
     rnndescent::RNNDescent::BuildConfig build;
     build.T1 = build.T2 = 1;
     build.S = build.K0 = 12;
@@ -208,7 +336,7 @@ TEST(SolutionTest, ParallelSingleQueryMergesUniqueCandidatesAndResetsBetweenQuer
     search.fp32_refine_max = 0;
 
     Solution solution;
-    solution.build(dimension, base, warmup, build, search);
+    solution.build(dimension, base, build, search);
     EXPECT_THROW(solution.set_single_query_limits(-1, 1), std::runtime_error);
     for (int row : {7, 31, 7}) {
         if (row == 31)
@@ -290,8 +418,6 @@ TEST(SolutionTest, SeparatelyBuiltIndexesKeepTheirOwnNeighbors) {
     const std::vector<float> first_queries(first_base.begin(), first_base.begin() + 16 * first_dim);
     const std::vector<float> second_queries(second_base.end() - 16 * second_dim, second_base.end());
 
-    Solution::WarmupConfig warmup;
-    warmup.topk = 0;
     rnndescent::RNNDescent::BuildConfig build;
     build.T1 = 2;
     build.T2 = 2;
@@ -310,13 +436,13 @@ TEST(SolutionTest, SeparatelyBuiltIndexesKeepTheirOwnNeighbors) {
         SCOPED_TRACE(first_cached);
         Solution first, second;
         build.neighbor_pool_size_limit_bytes = first_cached ? 1 << 20 : 0;
-        first.build(first_dim, first_base, warmup, build, search);
+        first.build(first_dim, first_base, build, search);
         std::vector<int> first_ids, second_ids, ids;
         first.search(first_queries, first_ids, topk);
         const auto first_distances = first.distance_buffer();
 
         build.neighbor_pool_size_limit_bytes = first_cached ? 0 : 1 << 20;
-        second.build(second_dim, second_base, warmup, build, search);
+        second.build(second_dim, second_base, build, search);
         second.search(second_queries, second_ids, topk);
         const auto second_distances = second.distance_buffer();
 
@@ -338,8 +464,6 @@ TEST(SolutionTest, TwoStageRefinementReturnsOriginalFp32Distances) {
     for (auto &value : base)
         value = float(rng() % 4096) / 2048 - 1;
     const std::vector<float> queries(base.begin() + 17 * dim, base.begin() + 19 * dim);
-    Solution::WarmupConfig warmup;
-    warmup.topk = 0;
     rnndescent::RNNDescent::BuildConfig build;
     build.T1 = build.T2 = 1;
     build.S = build.K0 = 16;
@@ -357,7 +481,7 @@ TEST(SolutionTest, TwoStageRefinementReturnsOriginalFp32Distances) {
                 build.neighbor_pool_size_limit_bytes = cache ? 1 << 20 : 0;
                 search.search_L = limit == 0 ? rows : 24;
                 search.fp32_refine_max = limit;
-                solution.build(dim, base, warmup, build, search, {pca, pca ? 64 : 0});
+                solution.build(dim, base, build, search, {pca, pca ? 64 : 0});
                 // Top K above 32 must expand the FP32 shortlist instead of truncating the output.
                 for (int topk : {5, 40}) {
                     solution.search(queries, ids, topk);
@@ -416,8 +540,6 @@ TEST(RecallTest, ImprovesWithSearchBudgetAndMatchesWithCache) {
             truth[q][k] = exact[k].second;
     }
 
-    Solution::WarmupConfig warmup;
-    warmup.topk = 0;
     rnndescent::RNNDescent::BuildConfig build;
     build.T1 = 2;
     build.T2 = 4;
@@ -438,7 +560,7 @@ TEST(RecallTest, ImprovesWithSearchBudgetAndMatchesWithCache) {
         build.neighbor_pool_size_limit_bytes = cache ? 1 << 20 : 0;
 
         Solution solution;
-        solution.build(dim, base, warmup, build, search);
+        solution.build(dim, base, build, search);
         solution.search(queries, ids, topk);
         const auto &distances = solution.distance_buffer();
         ASSERT_EQ(ids.size(), query_count * topk);

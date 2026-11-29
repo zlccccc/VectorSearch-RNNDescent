@@ -9,6 +9,7 @@
 #include <chrono>
 #include <iostream>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace benchmark {
@@ -46,27 +47,31 @@ inline vector<float> measure_queries(Solution &solution, const vector<float> &qu
     return distances;
 }
 
-inline void run_index_benchmark(const BenchmarkConfig &config, const DenseVectors &dataset, const DenseVectors &query,
+inline void run_index_benchmark(const BenchmarkConfig &config, DenseVectors &&dataset, const DenseVectors &query,
                                 const GroundTruth *ground_truth) {
+    if (config.topk > dataset.rows)
+        throw std::runtime_error("topk exceeds the number of base vectors");
     Solution solution;
     BenchmarkStats stats;
     vector<int> result(static_cast<size_t>(config.topk) * query.rows);
     print_solution_config(config);
+    // The index owns this allocation for the duration of the benchmark.
+    const auto *base = dataset.values.data();
     const auto before_build = chrono::steady_clock::now();
-    solution.build(dataset.dim, dataset.values, make_warmup_config(config), config.build_config, config.search_config, config.pca_config);
+    solution.build(dataset.dim, std::move(dataset.values), config.build_config, config.search_config, config.pca_config);
     const auto after_build = chrono::steady_clock::now();
     stats.build_seconds = chrono::duration<double>(after_build - before_build).count();
     cout << "build time: " << stats.build_seconds << endl;
 
     const auto distances = measure_queries(solution, query.values, result, config, stats);
     if (!ground_truth) {
-        stats.accuracy = evaluate_accuracy_exact(dataset.values, query.values, result, distances, dataset.rows,
+        stats.accuracy = evaluate_accuracy_exact(base, query.values, result, distances, dataset.rows,
                                                  dataset.dim, config.topk, config.exact_check_queries);
     } else if (ground_truth->rows > 0) {
-        stats.accuracy = evaluate_accuracy_with_gt(dataset.values, query.values, *ground_truth, result, distances,
+        stats.accuracy = evaluate_accuracy_with_gt(base, query.values, *ground_truth, result, distances,
                                                    dataset.dim, config.topk);
     }
-    print_sample_results(dataset.values, query.values, result, distances, dataset.dim, config.topk, config.output_iter);
+    print_sample_results(base, query.values, result, distances, dataset.dim, config.topk, config.output_iter);
     write_benchmark_report(config, stats);
 }
 
@@ -86,7 +91,7 @@ inline void run_random_benchmark(BenchmarkConfig config) {
 
     apply_solution_preset(config);
     config.dataset_name = "random";
-    run_index_benchmark(config, dataset, query, nullptr);
+    run_index_benchmark(config, std::move(dataset), query, nullptr);
 }
 
 inline void run_dataset_benchmark(BenchmarkConfig config) {
@@ -97,7 +102,7 @@ inline void run_dataset_benchmark(BenchmarkConfig config) {
     if (!config.gt_path.empty())
         cout << "groundtruth: " << config.gt_path << endl;
 
-    const DenseVectors dataset = load_dense_vectors(config.base_path);
+    DenseVectors dataset = load_dense_vectors(config.base_path);
     const DenseVectors query = load_dense_vectors(config.query_path);
     if (dataset.dim != query.dim) {
         throw std::runtime_error("dataset/query dimension mismatch");
@@ -118,7 +123,7 @@ inline void run_dataset_benchmark(BenchmarkConfig config) {
 
     config.dim = dataset.dim;
     apply_solution_preset(config);
-    run_index_benchmark(config, dataset, query, &gt);
+    run_index_benchmark(config, std::move(dataset), query, &gt);
 }
 
 inline int run_application(int argc, char **argv) {

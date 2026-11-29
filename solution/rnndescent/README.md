@@ -1,15 +1,18 @@
 # RNNDescent 索引模块
 
-索引实现按职责拆成多个模块。`IndexRNNDescent` 管理 PCA、向量查询准备和批内排序，`RNNDescent` 组装图构建、图重排和搜索模块。
+`Solution` 是 C++ 入口。`MutableIndex` 管理主库和增量区，主库查询交给 `IndexRNNDescent`。`RNNDescent` 组装图构建、图重排和搜索模块。
 
-| 模块 | 文件 | 职责 |
+| 类型或模块 | 定义位置 | 职责 |
 |---|---|---|
+| `MutableIndex` | `MutableIndex.h`、`MutableIndex.cpp` | 向量存储、稳定 ID、删除过滤、增量合并与重建 |
+| `IndexRNNDescent` | `IndexRNNDescent.h` | 主索引的 PCA、查询准备、批内排序和候选重排 |
+| `RNNDescent` | `RNNDescent.h` | 图构建、图重排和图搜索的兼容入口 |
 | 公共基础设施 | `common/` | 断言、日志、矩阵视图、输入校验和量化格式 |
 | 图类型与配置 | `build/GraphTypes.h`、`build/GraphConfig.h` | 邻居表示、图别名、建图和查询参数归一化 |
-| 图构建 | `build/GraphBuilder.h/.cpp` | 初始随机图、邻居更新、反向边、裁剪和补齐后的扁平邻接表 |
-| 图重排 | `build/GraphReorder.h/.cpp` | BFS 编号、原始 ID 映射、量化底库和邻居缓存物化 |
-| 图搜索 | `search/GraphSearcher.h/.cpp` | 按请求校验搜索预算，调度线程，遍历图并调用候选重排 |
-| 候选重排 | `search/CandidateReranker.h/.cpp` | 可选的原始维度量化粗排、原始 ID 映射与最终 FP32 精排 |
+| `GraphBuilder` | `build/GraphBuilder.h` | 初始随机图、邻居更新、反向边、裁剪和补齐后的扁平邻接表 |
+| `GraphReorder` | `build/GraphReorder.h` | BFS 编号、原始 ID 映射、量化底库和邻居缓存物化 |
+| `GraphSearcher` | `search/GraphSearcher.h` | 校验搜索预算、调度线程、遍历图并调用候选重排 |
+| `CandidateReranker` | `search/CandidateReranker.h` | 原始维度量化粗排、ID 映射、FP32 精排和 Top K 写回 |
 
 ## 数据流
 

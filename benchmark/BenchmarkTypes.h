@@ -50,7 +50,6 @@ struct BenchmarkConfig {
     int topk = 10;
     int repeat = 10;
     int query_batch_size = 0;
-    int warmup_topk = 10;
     // Apply these after selecting the benchmark's defaults or dataset preset.
     int override_s = -1;
     int override_r = -1;
@@ -186,14 +185,6 @@ inline void print_solution_config(const BenchmarkConfig &config) {
          << " num_threads=" << config.search_config.num_threads << endl;
     cout << "pca config:"
          << " enabled=" << (config.pca_config.enabled ? 1 : 0) << " out_dim=" << config.pca_config.out_dim << endl;
-    cout << "warmup config:"
-         << " topk=" << config.warmup_topk << endl;
-}
-
-inline Solution::WarmupConfig make_warmup_config(const BenchmarkConfig &config) {
-    Solution::WarmupConfig warmup_config;
-    warmup_config.topk = config.warmup_topk;
-    return warmup_config;
 }
 
 } // namespace benchmark

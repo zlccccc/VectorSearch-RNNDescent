@@ -65,7 +65,7 @@ cmake --build build/profile --target vector_search_app --parallel 4
 
 索引实现按图构建、BFS 重排和图搜索拆分。新增模块的实现文件由 `rnndescent_solution` 目标统一编译，CMake 中按 `Index Sources` 和 `Index Headers` 分组。模块职责见 [RNNDescent 模块说明](../solution/rnndescent/README.md)。
 
-计时和统计由 `SearchProfile` 模块负责，查询流程在各阶段边界记录采样。普通构建使用内联空操作，普通和计时构建共用批量搜索的 OpenMP 循环。`RNNDESCENT_PROFILE_SEARCH` 按测量区间累计输出以下三类指标。预热单独输出，正式结果在最后一轮查询后输出。[计时实现](../solution/rnndescent/search/SearchProfile.cpp)
+计时和统计由 `SearchProfile` 模块负责，查询流程在各阶段边界记录采样。普通构建使用内联空操作，普通和计时构建共用批量搜索的 OpenMP 循环。`RNNDESCENT_PROFILE_SEARCH` 在最后一轮查询后输出累计指标。[计时实现](../solution/rnndescent/search/SearchProfile.cpp)
 
 | 日志 | 计量方式 | 指标 |
 |---|---|---|
@@ -80,8 +80,7 @@ cmake --build build/profile --target vector_search_app --parallel 4
 使用 `perf` 和 [FlameGraph 脚本](https://github.com/brendangregg/FlameGraph)。下面用和普通基准相同的参数跑查询，`--repeat` 用于累积样本。
 
 ~~~bash
-OMP_NUM_THREADS=16 OMP_WAIT_POLICY=PASSIVE GOMP_SPINCOUNT=0 \
-  python3 benches/profile_search.py --output benches/results/profile-sift \
+python3 benches/profile_search.py --output benches/results/profile-sift \
   --flamegraph-dir /path/to/FlameGraph -- build/profile/algorithm \
   --mode dataset --dataset-dir benches/datasets/sift --query-batch-size 6 \
   --repeat 30 --output-iter 0

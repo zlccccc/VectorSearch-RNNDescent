@@ -52,6 +52,10 @@ struct SingleNeighbor {
     inline bool operator<(const SingleNeighbor &other) const {
         return distance < other.distance;
     }
+
+    static bool closer_by_distance_and_id(const SingleNeighbor &a, const SingleNeighbor &b) {
+        return a.distance == b.distance ? a.id < b.id : a.distance < b.distance;
+    }
 };
 
 } // namespace rnndescent

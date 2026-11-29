@@ -86,7 +86,8 @@ struct SearchResultView {
 
     SearchResultView slice(int queryid) const {
         validate();
-        return SearchResultView(indices_ + queryid * topk_, distances_ + queryid * topk_, topk_);
+        const auto offset = static_cast<size_t>(queryid) * topk_;
+        return SearchResultView(indices_ + offset, distances_ + offset, topk_);
     }
 
   private:

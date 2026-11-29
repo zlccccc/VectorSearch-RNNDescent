@@ -1,6 +1,8 @@
 #include "CandidateReranker.h"
 
 #include <algorithm>
+#include <functional>
+#include <limits>
 #include <utility>
 
 #include "../common/Assertions.h"
@@ -9,9 +11,10 @@
 namespace rnndescent {
 namespace {
 
-void keep_closest(std::vector<SingleNeighbor> &candidates, size_t count) {
+template <class Compare = std::less<SingleNeighbor>>
+void keep_closest(std::vector<SingleNeighbor> &candidates, size_t count, Compare compare = {}) {
     if (count < candidates.size()) {
-        std::nth_element(candidates.begin(), candidates.begin() + count, candidates.end());
+        std::nth_element(candidates.begin(), candidates.begin() + count, candidates.end(), compare);
         candidates.resize(count);
     }
 }
@@ -74,15 +77,28 @@ void CandidateReranker::rerank(int query_id, std::vector<SingleNeighbor> &candid
     keep_closest(candidates, topk);
 }
 
-void CandidateReranker::write_topk(std::vector<SingleNeighbor> &candidates, const SearchResultView &result) {
-    const int topk = result.topk();
-    keep_closest(candidates, topk);
-    std::sort(candidates.begin(), candidates.end());
+void CandidateReranker::rerank_flat(int query_id, std::vector<SingleNeighbor> &candidates, int fp32_limit, int topk) const {
+    RNNDESCENT_ASSERT_MSG(quantized_, "flat reranking requires a quantized distance computer");
+    quantized_->score_candidates(query_id, candidates.data(), candidates.size());
+    keep_closest(candidates, std::max(fp32_limit, topk), SingleNeighbor::closer_by_distance_and_id);
+    fp32_->score_candidates(query_id, candidates.data(), candidates.size());
+    keep_closest(candidates, topk, SingleNeighbor::closer_by_distance_and_id);
+}
 
-    for (int i = 0; i < topk; ++i) {
+void CandidateReranker::write_topk(std::vector<SingleNeighbor> &candidates, const SearchResultView &result) {
+    const auto topk = static_cast<std::size_t>(result.topk());
+    const auto kept = std::min(topk, candidates.size());
+    if (kept < candidates.size())
+        std::partial_sort(candidates.begin(), candidates.begin() + kept, candidates.end(), SingleNeighbor::closer_by_distance_and_id);
+    else
+        std::sort(candidates.begin(), candidates.end(), SingleNeighbor::closer_by_distance_and_id);
+
+    for (std::size_t i = 0; i < kept; ++i) {
         result.indices_ptr()[i] = candidates[i].id;
         result.distances_ptr()[i] = candidates[i].distance;
     }
+    std::fill_n(result.indices_ptr() + kept, topk - kept, -1);
+    std::fill_n(result.distances_ptr() + kept, topk - kept, std::numeric_limits<float>::infinity());
 }
 
 } // namespace rnndescent

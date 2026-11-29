@@ -58,6 +58,7 @@ endif()
 
 set(RNNDESCENT_INDEX_SOURCES
     solution/solution.cpp
+    solution/rnndescent/MutableIndex.cpp
     solution/rnndescent/build/GraphBuilder.cpp
     solution/rnndescent/build/GraphReorder.cpp
     solution/rnndescent/search/GraphSearcher.cpp
@@ -99,7 +100,7 @@ set(RNNDESCENT_INDEX_HEADERS
 
 add_library(rnndescent_solution STATIC)
 target_sources(rnndescent_solution
-    PRIVATE ${RNNDESCENT_INDEX_SOURCES}
+    PRIVATE ${RNNDESCENT_INDEX_SOURCES} solution/rnndescent/MutableIndex.h
     PUBLIC ${RNNDESCENT_INDEX_HEADERS})
 source_group("Index Sources" FILES ${RNNDESCENT_INDEX_SOURCES})
 source_group("Index Headers" FILES ${RNNDESCENT_INDEX_HEADERS})

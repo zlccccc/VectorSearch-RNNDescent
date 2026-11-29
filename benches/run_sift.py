@@ -54,7 +54,7 @@ def prepare_datasets(source, expanded):
     return datasets, base_rows, query_rows
 
 
-def run_case(binary, dataset, run, dim, budget, queries, repeat, pool_gib, environment):
+def run_case(binary, dataset, run, dim, budget, queries, repeat, pool_gib, environment, threads):
     run.mkdir()
     command = [
         str(binary), "--dataset-dir", str(dataset), "--dataset-name", "sift",
@@ -72,8 +72,7 @@ def run_case(binary, dataset, run, dim, budget, queries, repeat, pool_gib, envir
     report = dict(line.split("=", 1) for line in (run / "latest.txt").read_text().splitlines())
     if (int(report["dim"]), int(report["checked_queries"])) != (dim, queries):
         raise ValueError(f"{run}: unexpected vector dimension or checked query count")
-    threads = int(environment["OMP_NUM_THREADS"])
-    if any(int(report[f"{phase}_config.num_threads"]) != threads for phase in ("search", "build")):
+    if threads is not None and any(int(report[f"{phase}_config.num_threads"]) != threads for phase in ("search", "build")):
         raise ValueError(f"{run}: unexpected thread count")
     latencies = [float(report[f"latency_ms[{i}]"]) for i in range(repeat)]
     recall = float(report["recall@10"])
@@ -105,12 +104,12 @@ def benchmark(args):
     else:
         cases = [(SIFT_DIM, budget) for budget in (16, 32, 64, 128)]
 
+    environment = dict(os.environ, OPENBLAS_NUM_THREADS="1")
+    if args.threads is not None:
+        environment["OMP_NUM_THREADS"] = str(args.threads)
     openmp_inputs = {
-        "OMP_NUM_THREADS": str(args.threads),
-        "OMP_WAIT_POLICY": os.environ.get("OMP_WAIT_POLICY") or "PASSIVE",
-        "GOMP_SPINCOUNT": os.environ.get("GOMP_SPINCOUNT") or "0",
+        name: environment.get(name) for name in ("OMP_NUM_THREADS", "OMP_WAIT_POLICY", "GOMP_SPINCOUNT")
     }
-    environment = dict(os.environ, OPENBLAS_NUM_THREADS="1", OMP_DYNAMIC="FALSE", **openmp_inputs)
     output.mkdir(parents=True)
     metadata = {
         "profile": args.profile, "binary": str(binary),
@@ -129,7 +128,8 @@ def benchmark(args):
         for dim, budget in order:
             print(f"Build {batch}/{args.builds}, {dim}D, search_L={budget}", flush=True)
             run = output / f"build-{batch}-{dim}d-l{budget}"
-            result = run_case(binary, datasets[dim], run, dim, budget, queries, args.repeat, args.pool_gib, environment)
+            result = run_case(binary, datasets[dim], run, dim, budget, queries, args.repeat, args.pool_gib,
+                              environment, args.threads)
             results[dim, budget].append(result)
             print(f"  {result[0]:,.0f} QPS, Recall@10 {result[1]:.2f}%, cache {result[2]:.2f}%", flush=True)
 
@@ -154,7 +154,8 @@ def main():
     parser.add_argument("output", type=Path, help="new directory for reports and logs")
     parser.add_argument("--binary", type=Path, default=Path("build/algorithm"))
     parser.add_argument("--expanded", type=Path, help="directory to generate or reuse expanded vectors (dimensions only)")
-    parser.add_argument("--threads", type=int, default=16, choices=range(1, 17), metavar="1-16")
+    parser.add_argument("--threads", type=int, choices=range(1, 17), metavar="1-16",
+                        help="override the OpenMP thread count")
     parser.add_argument("--builds", type=int, default=3, help="independent builds per case (default: 3)")
     parser.add_argument("--repeat", type=int, default=7, help="query passes per build (default: 7)")
     parser.add_argument("--pool-gib", type=int, default=4, help="neighbor pool budget in GiB (default: 4)")

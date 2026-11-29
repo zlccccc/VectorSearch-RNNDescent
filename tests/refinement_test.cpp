@@ -80,6 +80,30 @@ TEST(RefinementTest, SelectsInOriginalSpaceAndLimitsFp32Work) {
     }
 }
 
+TEST(RefinementTest, FlatCandidatesAlwaysUseQuantizedScoresAndLimitFp32Work) {
+    constexpr int rows = 6;
+    auto coarse_distance = std::make_unique<TrackedDistances>(std::vector<float>(rows, 1), 1);
+    auto exact_distance = std::make_unique<TrackedDistances>(std::vector<float>(rows, 2), 1);
+    auto &coarse = *coarse_distance;
+    auto &exact = *exact_distance;
+    rnndescent::CandidateReranker reranker(std::move(exact_distance), 1, std::move(coarse_distance));
+
+    for (int budget : {1, 3, 8}) {
+        std::vector<rnndescent::SingleNeighbor> candidates;
+        for (int id = rows - 1; id >= 0; --id)
+            candidates.emplace_back(id, 0);
+        coarse.evaluated.clear();
+        exact.evaluated.clear();
+        reranker.rerank_flat(0, candidates, budget, 2);
+        EXPECT_EQ(coarse.evaluated.size(), rows);
+        EXPECT_EQ(exact.evaluated.size(), std::min(rows, std::max(budget, 2)));
+        ASSERT_EQ(candidates.size(), 2);
+        EXPECT_EQ(std::min(candidates[0].id, candidates[1].id), 0);
+        EXPECT_EQ(std::max(candidates[0].id, candidates[1].id), 1);
+        EXPECT_EQ(candidates[0].distance, 2);
+    }
+}
+
 TEST(RefinementTest, ReusesOriginalDimensionalGraphScores) {
     constexpr int rows = 96, dim = 65, keep = 32, topk = 10;
     std::vector<float> base(rows * dim), query(dim);

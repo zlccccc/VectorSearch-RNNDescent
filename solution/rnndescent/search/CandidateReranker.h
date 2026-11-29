@@ -23,6 +23,9 @@ class CandidateReranker {
     // Retain Top K with original IDs and FP32 distances. Sort only when writing results.
     void rerank(int query_id, std::vector<SingleNeighbor> &candidates, int fp32_limit, int topk,
                 const int *original_ids = nullptr) const;
+    // Flat row IDs need quantized scores even when all candidates fit the FP32 budget.
+    void rerank_flat(int query_id, std::vector<SingleNeighbor> &candidates, int fp32_limit, int topk) const;
+    // Write sorted results and pad short rows. Keep the candidate storage for reuse.
     static void write_topk(std::vector<SingleNeighbor> &candidates, const SearchResultView &result);
 
   private:

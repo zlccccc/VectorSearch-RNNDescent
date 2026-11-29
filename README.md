@@ -1,6 +1,6 @@
-# RNNDescent 向量检索算法
+# RNNDescent 向量检索
 
-本项目实现了基于 RNNDescent 的近似最近邻检索，使用平方 L2 距离。构建阶段迭代生成近邻图并按 BFS 重排节点。查询依次经过图搜索初排、可选的原始维度量化粗排和原始 FP32 精排，返回 Top K。查图和粗排可分别选择 8 位或 4 位编码，默认均为 8 位。启用量化粗排时默认保留 32 个候选做 FP32 精排。
+本项目提供基于 RNNDescent 的内存向量索引，支持批量建库、Top K 查询、插入、删除和重建。主索引通过近邻图检索，增量向量采用 8 位 SIMD 初排。两路候选都用原始 FP32 空间的平方 L2 距离精排并合并。
 
 后续优化优先减少数据读取和搬运，向量及邻居向量缓存尽量使用 INT8/UINT8 存储。计算按速度选择精度，在目标 Recall 下以端到端性能决定取舍。具体约定见 [开发与验证](docs/development.md)。
 
@@ -32,13 +32,38 @@ ctest --test-dir build --output-on-failure --no-tests=error
 
 下面的随机数据示例可直接验证构建和查询入口。运行命令均从仓库根目录执行。
 
-~~~bash
-OMP_NUM_THREADS=16 OPENBLAS_NUM_THREADS=1 OMP_DYNAMIC=FALSE \
+```bash
+OPENBLAS_NUM_THREADS=1 \
   ./build/algorithm --mode random --data-size 10000 --dim 128 \
   --test-iter 100 --topk 10 --repeat 3 --exact-check-queries 20 \
   --S 32 --R 64 --K0 16 --num-initialize 64 --search-L 48 --rerank-candidates 48 \
-  --warmup-topk 0 --output-iter 0
-~~~
+  --output-iter 0
+```
+
+## C++ 使用
+
+用 `Solution::build` 创建索引，再通过 `insert` 和 `erase` 批量更新。初始 ID 对应底库行号，新增 ID 由索引分配。更新后的下一次查询即可看到变化，`rebuild()` 集中合并增量并保留有效 ID。
+
+```cpp
+#include "solution/solution.h"
+
+#include <vector>
+
+int main() {
+    Solution index;
+    index.build(2, {1.0f, 2.0f, 3.0f, 4.0f});
+    index.insert({5.0f, 6.0f});
+    index.erase({0});
+
+    std::vector<int> ids;
+    index.search({5.0f, 6.0f}, ids, 1);
+    index.rebuild();
+}
+```
+
+`build(dimension)` 可创建空索引。向量按行连续存储，结果不足 Top K 时以 ID `-1` 和距离 `+∞` 补齐。[C++ 接口与链接示例](docs/api.md)
+
+## SIMD 与量化
 
 用 `-DRNNDESCENT_SIMD=<值>` 选择编译目标。切换指令集时建议用不同的构建目录，以便分别保留可执行文件和测试结果。
 
@@ -53,18 +78,18 @@ OMP_NUM_THREADS=16 OPENBLAS_NUM_THREADS=1 OMP_DYNAMIC=FALSE \
 
 指令集在编译时选定。运行测试的机器也需要支持所选指令集。
 
-AVX-VNNI、AVX-512 VNNI 和支持点积的 NEON 构建可用 `--graph-quantization uint4` 选择 4 位查图，用 `--rerank-quantization uint4` 选择 4 位粗排。用 `--rerank-quantization fp32` 可以直接对图搜索送出的候选做 FP32 精排。详见 [参数配置](docs/configuration.md)。
+主索引的查图和粗排默认都使用 8 位编码，量化粗排默认保留 32 个候选做 FP32 精排。AVX-VNNI、AVX-512 VNNI 和支持点积的 NEON 构建可用 `--graph-quantization uint4` 选择 4 位查图，用 `--rerank-quantization uint4` 选择 4 位粗排。用 `--rerank-quantization fp32` 可以直接对图搜索送出的候选做 FP32 精排。[参数配置](docs/configuration.md)
 
 ### 量化算距
 
-[QuantizedDistanceComputer.h](solution/rnndescent/discomputer/quantized/QuantizedDistanceComputer.h) 中的 `QuantizedDistanceComputer<Kernel, Encoding>` 为 8 位和 4 位量化共用。编码策略负责参数训练、码布局和分数换算，SIMD 内核负责点积和邻居缓存块。DistanceComputer 按 BFS 顺序编码底库，管理查询缓冲并提供统一算距入口。未缓存的邻居通过四路算距接口读取底库码。
+`QuantizedDistanceComputer<Kernel, Encoding>` 为 8 位和 4 位量化共用。编码策略负责参数训练、码布局和分数换算，SIMD 内核负责点积和邻居缓存块。主图的量化底库按 BFS 顺序编码，未缓存的邻居通过四路算距接口读取底库码。[量化算距实现](solution/rnndescent/discomputer/quantized/QuantizedDistanceComputer.h)
 
 | 构建目标 | 量化码 | 每块读取字节数 | 点积内核 |
 |---|---|---:|---|
 | `avx2` | INT8 `[-127, 127]` | 16 | 符号扩位后 `VPMADDWD` |
 | `avx2-uint8` | UINT8 `[0, 126]` | 32 | `VPMADDUBSW` 和 `VPMADDWD` |
-| `avx-vnni` | 同一套 UINT8 量化 | 32 | 256 位 `VPDPBUSD` |
-| `avx512` | 同一套 UINT8 量化 | 64 | 512 位 `VPDPBUSD` |
+| `avx-vnni` | UINT8 `[0, 126]` | 32 | 256 位 `VPDPBUSD` |
+| `avx512` | UINT8 `[0, 126]` | 64 | 512 位 `VPDPBUSD` |
 | `neon` | INT8 `[-127, 127]` | 16 | `SDOT` |
 
 `Kernel` 提供 `Quantization`、`block_bytes`、`dot`、`dot4` 和 `cached_distances`。建图、查图和邻居缓存用 32 位整数计算量化码的平方 L2，再转成 `float` 用于排序。底库和查询在编码时各计算一次平方范数。测试可将量化分数乘 `scale²`，换回量化输入的距离单位并校验公式。启用 PCA 时，这是投影空间的距离。最终返回原始向量的 FP32 精排距离。
@@ -79,20 +104,21 @@ AVX2、AVX512、NEON、CBLAS 的 FP32 算距，以及 NEON 的 FP16 和 INT16，
 
 测试使用 [GoogleTest](https://google.github.io/googletest/) 编写，CTest 自动发现每个测试用例。默认构建测试，不需要下载数据集。CMake 优先复用本机安装的 GoogleTest 和 GoogleMock（1.14 或更新版本），例如 Ubuntu 的 `libgtest-dev` 和 `libgmock-dev`。找不到 GoogleTest 时，CMake 会下载并校验固定版本 1.17.0。若本机只装了 GoogleTest，可以补装 GoogleMock，或用 `-DCMAKE_DISABLE_FIND_PACKAGE_GTest=ON` 使用同一份下载。缓存用例要求系统可用内存超过程序预留的 2 GiB。
 
-~~~bash
+```bash
 ctest --test-dir build --output-on-failure
 ctest --test-dir build -L unit --output-on-failure
 ctest --test-dir build -L integration --output-on-failure
 ctest --test-dir build -R RecallTest --output-on-failure
-~~~
+```
 
 | 测试套件 | 覆盖内容 |
 |---|---|
 | `SimdDistanceTest`、`SimdQuantizationTest` | 对照标量结果校验 FP32、INT8/UINT8 距离，覆盖单条、四条一组、建图距离、非对齐维度和常量向量 |
 | `NeighborCacheLayoutTest`、`NeighborCacheTest` | 校验四邻居 SIMD 数据布局、ID 重映射、预算用尽时回退以及缓存开关下的距离一致性 |
 | `PCAProjectionTest` | 校验协方差和 Gram 矩阵两条训练路径的主方向、中心化及采样跨批次行为 |
-| `BenchmarkCliTest`、`BenchmarkDataTest` | 校验 CLI、显式随机模式、邻居池预算，以及 fvecs/bvecs/ivecs 的读取和坏文件处理 |
+| `BenchmarkCliTest`、`BenchmarkDataTest` | 校验 CLI、随机模式、邻居池预算和 `.fvecs`、`.bvecs`、`.ivecs` 文件读取 |
 | `SolutionTest` | 小数据集建图、查询、重建和重置，用穷举校验 Top K ID 和精排距离，覆盖 PCA、缓存开关和两个索引交替查询 |
+| `MutableSolutionTest` | 批量增删、删除过滤与精确兜底、重建后的 ID 稳定性和失败恢复 |
 | `RecallTest` | 固定随机种子，限制搜索预算，校验 Recall@10、缓存开关下的结果一致性和精排距离 |
 
 只构建 benchmark 程序时，可在配置阶段传入 `-DBUILD_TESTING=OFF` 跳过测试依赖。
@@ -107,11 +133,11 @@ ctest --test-dir build -R RecallTest --output-on-failure
 
 ### 随机向量
 
-下面在 10 万条归一化随机向量上，分别对 256、512、1024 维跑 1 万条查询。固定建图和搜索参数，方便对比维度或 SIMD 路径。将 `OMP_NUM_THREADS` 设为测量使用的线程数，benchmark 的建图和查图线程数最多为 16。
+下面在 10 万条归一化随机向量上，分别对 256、512、1024 维跑 1 万条查询。固定建图和搜索参数，方便对比维度或 SIMD 路径。使用 OpenMP 运行时默认配置，benchmark 的建图和查图线程数最多为 16。
 
 ```bash
 for dim in 256 512 1024; do
-  OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 OMP_DYNAMIC=FALSE \
+  OPENBLAS_NUM_THREADS=1 \
     ./build/algorithm --mode random --data-size 100000 --dim "$dim" \
     --test-iter 10000 --topk 10 --repeat 10 --exact-check-queries 100 --output-iter 0 \
     --K0 32 --num-initialize 160 --search-L 160 --rerank-candidates 128 \
@@ -123,15 +149,28 @@ done
 
 ### 真实数据集
 
+| 数据集 | 目录名与预设名 | 准备方式 |
+|---|---|---|
+| SIFT Small | `siftsmall` | `sh benches/download_dataset.sh siftsmall` |
+| SIFT100K | `sift100k` | 准备 SIFT1M 的 100,000 条子集及对应的精确近邻 |
+| SIFT1M | `sift` | `sh benches/download_dataset.sh sift` |
+| GIST1M | `gist` | `sh benches/download_dataset.sh gist` |
+
 ```bash
 sh benches/download_dataset.sh sift
-OMP_NUM_THREADS=16 OPENBLAS_NUM_THREADS=1 ./build/algorithm \
+OPENBLAS_NUM_THREADS=1 ./build/algorithm \
   --dataset-dir benches/datasets/sift --repeat 5
 ```
 
-下载脚本还支持 `siftsmall` 和 `gist`。数据目录可使用 [benches/README.md](benches/README.md) 中的文件别名，也可用 `--base`、`--query` 和可选的 `--gt` 指定文件。底库和查询支持 `fvecs`、`bvecs`，预计算近邻使用 `ivecs`。传入 `--pca-out <维度>` 可开启建图与查询的 PCA 投影，精排仍使用原始向量。
+| 数据 | 目录内常用文件 | 命令行参数 |
+|---|---|---|
+| 底库向量 | `base.fvecs` 或 `base.bvecs` | `--base` |
+| 查询向量 | `query.fvecs` 或 `query.bvecs` | `--query` |
+| 预计算近邻 | `groundtruth.ivecs`（可选） | `--gt` |
 
-SIFT、SIFT100K、SIFT Small 和 GIST 有数据集预设，自定义数据与随机数据使用通用配置。调搜索时用 `--search-L` 设查图宽度、`--rerank-candidates` 设查图后送重排的数量、`--fp32-candidates` 设最终 FP32 精排的数量。`./run.sh` 可增量构建并运行，默认使用 `benches/datasets/sift`。脚本接受相同的命令行参数，可通过 `BUILD_DIR` 指定 CMake 构建目录。 [参数配置](docs/configuration.md)
+数据集放在 `benches/datasets/<目录名>`，底库和查询维度一致。目录名与预设名不同时，可用 `--dataset-name` 指定预设。自定义数据与随机数据使用通用配置。传入 `--pca-out <维度>` 可开启建图与查询的 PCA 投影，精排仍使用原始向量。[文件格式与别名](benches/README.md) · [数据集预设](docs/configuration.md#数据集预设)
+
+调搜索时用 `--search-L` 设查图宽度、`--rerank-candidates` 设查图后送重排的数量、`--fp32-candidates` 设最终 FP32 精排的数量。`./run.sh` 可增量构建并运行，默认使用 `benches/datasets/sift`。脚本接受相同的命令行参数，可通过 `BUILD_DIR` 指定 CMake 构建目录。[参数配置](docs/configuration.md)
 
 将 SIFT100K 的底库、查询及对应的 ground truth 放入 `benches/datasets/sift100k`，用 `DATASET=sift100k ./run.sh` 运行以 99% Recall@10 为目标的预设。
 
@@ -143,16 +182,21 @@ SIFT、SIFT100K、SIFT Small 和 GIST 有数据集预设，自定义数据与随
 
 程序默认写到 `benches/results/<数据集名>/`，随机测试写到 `benches/results/random-<维度>d/`。每次生成带时间戳的报告，同时更新 `latest.txt`。可用 `RESULT_DIR` 为每个版本或每轮测试指定单独的目录。
 
-`latency_ms[i]` 是第 `i` 轮每条查询的平均毫秒数，对应 `QPS = 1000 / latency_ms[i]`。建图时间包含配置的预热。随机测试用 `--exact-check-queries` 指定穷举校验的查询条数，数据集模式提供 ground truth 后可用其计算 Recall@K。
+`latency_ms[i]` 是第 `i` 轮每条查询的平均毫秒数，对应 `QPS = 1000 / latency_ms[i]`。建库完成后直接开始查询计时。随机测试用 `--exact-check-queries` 指定穷举校验的查询条数，数据集模式提供 ground truth 后可用其计算 Recall@K。
 
 图搜索的细粒度计时和计数默认关闭。定位热点时，可在 CMake 配置阶段传入 `-DRNNDESCENT_PROFILE_SEARCH=ON`。benchmark 始终记录整批查询耗时。
 
-## 代码入口
+## 代码结构
 
-- `benchmark/` 提供命令行、数据读取、评估和报告。
-- `solution/solution.h` 提供 `Solution::build`、`search` 和 `reset`。底库向量供 FP32 精排引用，需在索引使用期间保持有效。结果按查询行连续存储，距离可通过 `distance_buffer()` 读取。更新底库需要重新构建。
-- `solution/rnndescent/` 包含索引编排、图构建、BFS 重排、图搜索和候选重排。模块边界见 [RNNDescent 模块](solution/rnndescent/README.md)。
-- `solution/rnndescent/discomputer/` 包含共用测距接口和平台入口。`flat/` 下是 FP32、FP16 和 INT16 的测距实现，`quantized/` 下是 INT8、UINT8 测距和邻居池。`tests/` 包含回归测试。
+| 类型 | 定义位置 | 职责 |
+|---|---|---|
+| `Solution` | [`solution/solution.h`](solution/solution.h) | 提供建库、查询、增删和重建的 C++ 接口 |
+| `MutableIndex` | [`MutableIndex.h`](solution/rnndescent/MutableIndex.h) | 管理主库、增量区、稳定 ID 和删除标记，合并两路查询结果 |
+| `IndexRNNDescent` | [`IndexRNNDescent.h`](solution/rnndescent/IndexRNNDescent.h) | 管理主索引的 PCA、近邻图和候选重排 |
+| `CandidateReranker` | [`CandidateReranker.h`](solution/rnndescent/search/CandidateReranker.h) | 量化粗排、FP32 精排和 Top K 写回 |
+| `FloatMatrixView`、`SearchResultView` | [`Views.h`](solution/rnndescent/common/Views.h) | 按行访问向量及查询结果缓冲区 |
+
+`benchmark/` 提供命令行、数据读取、评估和报告，`tests/` 保存回归测试。[索引模块](solution/rnndescent/README.md) · [算距实现](solution/rnndescent/discomputer/README.md)
 
 ## 商用许可
 

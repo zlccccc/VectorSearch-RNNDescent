@@ -78,7 +78,6 @@ inline void write_benchmark_report(const BenchmarkConfig &config, const Benchmar
     oss << "dim=" << config.dim << char(10);
     oss << "topk=" << config.topk << char(10);
     oss << "repeat=" << config.repeat << char(10);
-    oss << "warmup_topk=" << config.warmup_topk << char(10);
     oss << "build_config.T1=" << config.build_config.T1 << char(10);
     oss << "build_config.T2=" << config.build_config.T2 << char(10);
     oss << "build_config.S=" << config.build_config.S << char(10);
