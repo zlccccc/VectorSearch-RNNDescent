@@ -59,7 +59,7 @@ template <class Kernel> class FlatDistanceComputer final : public MyDistanceComp
             if (count == 1) {
                 query_norms[0] = Kernel::query_norm(input, d);
             } else if (count > 1) {
-#pragma omp parallel for if (parallel_query_preparation(count))
+#pragma omp parallel for if (parallel_query_preparation(count, d))
                 for (int i = 0; i < count; ++i)
                     query_norms[i] = Kernel::query_norm(input + i * d, d);
             }

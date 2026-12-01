@@ -66,13 +66,16 @@ struct MyDistanceComputer {
     virtual ~MyDistanceComputer() = default;
 
   protected:
-    static bool parallel_query_preparation(int count) {
-        // Small batches rarely amortize waking and synchronizing the OpenMP team.
+    static bool parallel_query_preparation(int count, std::size_t dimension) {
         if (count <= 16)
             return false;
         constexpr int queries_per_worker = 4;
+        constexpr std::size_t coordinates_per_worker = 64 * 1024;
         const int workers = omp_get_max_threads();
-        return workers > 1 && count / workers >= queries_per_worker;
+        const auto coordinates = static_cast<std::size_t>(count) * dimension;
+        // Each worker needs enough rows and enough coordinate work to amortize entering the team.
+        return workers > 1 && count / workers >= queries_per_worker &&
+               coordinates >= static_cast<std::size_t>(workers) * coordinates_per_worker;
     }
 };
 } // namespace rnndescent
