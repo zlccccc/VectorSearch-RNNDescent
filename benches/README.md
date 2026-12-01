@@ -62,7 +62,7 @@ OPENBLAS_NUM_THREADS=1 \
 
 **报告同时记录配置、吞吐量和精度。**
 
-程序读取整份 dataset 文件，`--test-iter` 和 `--exact-check-queries` 用于 random 模式。提供 ground truth 时，dataset 模式评估全部查询，Recall@K 的 K 为 `min(topk, ground_truth 每行邻居数)`。保持 ground truth 每行至少 Top K 条，便于直接比较目标 Recall。
+程序读取整份 dataset 文件，`--test-iter` 和 `--exact-check-queries` 用于 random 模式。提供 ground truth 时，dataset 模式评估全部查询。Recall@K 比较返回结果和 ground truth 各自的前 K 项，K 为 `min(topk, ground_truth 每行邻居数)`。保持 ground truth 每行至少 Top K 条，便于直接比较目标 Recall。
 
 | 输出 | 解释 |
 |---|---|

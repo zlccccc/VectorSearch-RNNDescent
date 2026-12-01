@@ -72,6 +72,39 @@ benchmark::BenchmarkConfig parse(std::vector<std::string> args) {
 using ::testing::HasSubstr;
 using ::testing::ThrowsMessage;
 
+TEST(BenchmarkEvaluationTest, SkipsExactCheckWhenQueryCountIsZero) {
+    const float base = 0;
+    const auto stats = benchmark::evaluate_accuracy_exact(&base, {0}, {0}, {0}, 1, 1, 1, 0);
+    EXPECT_EQ(stats.checked_queries, 0);
+    EXPECT_DOUBLE_EQ(stats.recall1, 0.0);
+    EXPECT_DOUBLE_EQ(stats.avg_distance_error, 0.0);
+}
+
+TEST(BenchmarkEvaluationTest, UsesTheSameRecallCutoffOnBothSides) {
+    const std::array<float, 3> base{0, 2, 4};
+    const std::vector<float> queries{0};
+    const std::vector<int> ids{2, 0, 1};
+    const std::vector<float> distances{16, 0, 4};
+    const auto stats = benchmark::evaluate_accuracy_with_gt(base.data(), queries, {{0, 1}, 1, 2}, ids, distances, 3, 1, 3);
+    EXPECT_EQ(stats.recall_k, 2);
+    EXPECT_DOUBLE_EQ(stats.recall1, 0.0);
+    EXPECT_DOUBLE_EQ(stats.recallk, 0.5);
+    EXPECT_DOUBLE_EQ(stats.avg_distance_error, 0.0);
+    EXPECT_DOUBLE_EQ(stats.avg_top1_gap, 16.0);
+
+    const auto exact = benchmark::evaluate_accuracy_exact(base.data(), queries, ids, distances, 3, 1, 3, 1);
+    EXPECT_DOUBLE_EQ(exact.recallk, 1.0);
+    EXPECT_DOUBLE_EQ(exact.avg_top1_gap, stats.avg_top1_gap);
+}
+
+TEST(BenchmarkEvaluationTest, RejectsOutOfRangeGroundTruthIds) {
+    const float base = 0;
+    for (int bad_id : {-1, 1}) {
+        EXPECT_THAT([&] { benchmark::evaluate_accuracy_with_gt(&base, {0}, {{bad_id}, 1, 1}, {0}, {0}, 1, 1, 1); },
+                    ThrowsMessage<std::runtime_error>(HasSubstr("ground truth ID is outside the base row range")));
+    }
+}
+
 TEST(BenchmarkCliTest, AppliesExplicitSettingsAndCacheDefaults) {
     auto config = parse({"--dim", "256", "--neighbor-pool-gb", "2", "--pca-out", "65", "--no-reorder-query-batch",
                          "--single-query-threads", "4", "--no-persistent-query-workers", "--worker-candidates", "24",

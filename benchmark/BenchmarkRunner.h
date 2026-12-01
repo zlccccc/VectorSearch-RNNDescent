@@ -69,7 +69,7 @@ inline void run_index_benchmark(const BenchmarkConfig &config, DenseVectors &&da
                                                  dataset.dim, config.topk, config.exact_check_queries);
     } else if (ground_truth->rows > 0) {
         stats.accuracy = evaluate_accuracy_with_gt(base, query.values, *ground_truth, result, distances,
-                                                   dataset.dim, config.topk);
+                                                   dataset.rows, dataset.dim, config.topk);
     }
     print_sample_results(base, query.values, result, distances, dataset.dim, config.topk, config.output_iter);
     write_benchmark_report(config, stats);

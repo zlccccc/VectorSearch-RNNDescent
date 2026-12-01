@@ -121,7 +121,8 @@ inline void write_benchmark_report(const BenchmarkConfig &config, const Benchmar
     if (stats.accuracy.checked_queries > 0) {
         oss << "checked_queries=" << stats.accuracy.checked_queries << char(10);
         oss << "recall@1=" << stats.accuracy.recall1 << char(10);
-        oss << "recall@" << stats.accuracy.recall_k << "=" << stats.accuracy.recallk << char(10);
+        if (stats.accuracy.recall_k > 1)
+            oss << "recall@" << stats.accuracy.recall_k << "=" << stats.accuracy.recallk << char(10);
         oss << "avg_distance_error=" << stats.accuracy.avg_distance_error << char(10);
         oss << "max_distance_error=" << stats.accuracy.max_distance_error << char(10);
         oss << "avg_top1_gap(" << stats.accuracy.top1_gap_label << ")=" << stats.accuracy.avg_top1_gap << char(10);

@@ -8,6 +8,7 @@
 #include <iostream>
 #include <queue>
 #include <random>
+#include <stdexcept>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -20,7 +21,6 @@ using std::max;
 using std::min;
 using std::pair;
 using std::priority_queue;
-using std::sort;
 using std::unordered_set;
 using std::vector;
 
@@ -62,16 +62,10 @@ inline vector<pair<float, int>> exact_topk(const float *dataset, const vector<fl
     }
 
     vector<pair<float, int>> result(heap.size());
-    for (int i = (int)result.size() - 1; i >= 0; i--) {
-        result[i] = heap.top();
+    for (auto it = result.rbegin(); it != result.rend(); ++it) {
+        *it = heap.top();
         heap.pop();
     }
-    sort(result.begin(), result.end(), [](const pair<float, int> &lhs, const pair<float, int> &rhs) {
-        if (lhs.first == rhs.first) {
-            return lhs.second < rhs.second;
-        }
-        return lhs.first < rhs.first;
-    });
     return result;
 }
 
@@ -93,107 +87,82 @@ inline void print_sample_results(const float *dataset, const vector<float> &quer
     }
 }
 
-inline AccuracyStats evaluate_accuracy_exact(const float *dataset, const vector<float> &query, const vector<int> &result,
-                                             const vector<float> &solution_distances, int data_size, int dim, int topk, int checked_queries) {
-    const int query_count = (int)query.size() / dim;
-    checked_queries = min(query_count, checked_queries);
-    double total_recall1 = 0.0;
-    double total_recall10 = 0.0;
-    double max_distance_error = 0.0;
-    double avg_distance_error = 0.0;
-    double avg_top1_gap = 0.0;
+namespace detail {
 
-    for (int qi = 0; qi < checked_queries; qi++) {
-        auto gt = exact_topk(dataset, query, qi, data_size, dim, topk);
-        unordered_set<int> gt_ids;
-        gt_ids.reserve(gt.size() * 2);
-        for (const auto &item : gt)
-            gt_ids.insert(item.second);
-
-        int hit = 0;
-        for (int k = 0; k < topk; k++) {
-            const int id = result[qi * topk + k];
-            if (gt_ids.count(id))
-                hit++;
-            const float real = calc_l2_sqr(dataset, id, query, qi, dim);
-            const double err = std::fabs(real - solution_distances[qi * topk + k]);
-            max_distance_error = max(max_distance_error, err);
-            avg_distance_error += err;
-        }
-        total_recall1 += result[qi * topk] == gt[0].second;
-        total_recall10 += hit * 1.0 / topk;
-        avg_top1_gap += solution_distances[qi * topk] - gt[0].first;
-    }
+template <class ReferenceRow>
+AccuracyStats evaluate_accuracy(const float *dataset, const vector<float> &query, const vector<int> &result,
+                                const vector<float> &solution_distances, int dim, int topk, int checked_queries, int recall_k,
+                                const char *check_label, const char *gap_label, ReferenceRow reference_row) {
+    if (checked_queries <= 0 || recall_k <= 0)
+        return {};
 
     AccuracyStats stats;
     stats.checked_queries = checked_queries;
-    stats.recall_k = topk;
-    stats.recall1 = total_recall1 / checked_queries;
-    stats.recallk = total_recall10 / checked_queries;
-    stats.avg_distance_error = avg_distance_error / (checked_queries * topk);
-    stats.max_distance_error = max_distance_error;
-    stats.avg_top1_gap = avg_top1_gap / checked_queries;
-    stats.top1_gap_label = "exact";
-    cout << "exact-check queries: " << stats.checked_queries << endl;
+    stats.recall_k = recall_k;
+    stats.top1_gap_label = gap_label;
+    unordered_set<int> gt_ids;
+    gt_ids.reserve(static_cast<size_t>(recall_k) * 2);
+    for (int qi = 0; qi < checked_queries; ++qi) {
+        gt_ids.clear();
+        const auto [top1_distance, top1_id] = reference_row(qi, gt_ids);
+        const auto offset = static_cast<size_t>(qi) * topk;
+        for (int k = 0; k < topk; ++k) {
+            const int id = result[offset + k];
+            if (k < recall_k)
+                stats.recallk += gt_ids.count(id);
+            const float real = calc_l2_sqr(dataset, id, query, qi, dim);
+            const double err = std::fabs(real - solution_distances[offset + k]);
+            stats.max_distance_error = max(stats.max_distance_error, err);
+            stats.avg_distance_error += err;
+        }
+        stats.recall1 += result[offset] == top1_id;
+        stats.avg_top1_gap += solution_distances[offset] - top1_distance;
+    }
+
+    stats.recall1 /= checked_queries;
+    stats.recallk /= static_cast<double>(checked_queries) * recall_k;
+    stats.avg_distance_error /= static_cast<double>(checked_queries) * topk;
+    stats.avg_top1_gap /= checked_queries;
+    cout << check_label << " queries: " << stats.checked_queries << endl;
     cout << "recall@1: " << stats.recall1 << endl;
-    cout << "recall@" << topk << ": " << stats.recallk << endl;
+    if (recall_k > 1)
+        cout << "recall@" << recall_k << ": " << stats.recallk << endl;
     cout << "avg returned distance abs error: " << stats.avg_distance_error << endl;
     cout << "max returned distance abs error: " << stats.max_distance_error << endl;
-    cout << "avg top1 distance gap vs exact: " << stats.avg_top1_gap << endl;
+    cout << "avg top1 distance gap vs " << gap_label << ": " << stats.avg_top1_gap << endl;
     return stats;
 }
 
-inline AccuracyStats evaluate_accuracy_with_gt(const float *dataset, const vector<float> &query, const GroundTruth &gt, const vector<int> &result,
-                                               const vector<float> &solution_distances, int dim, int topk) {
-    const int query_count = min((int)query.size() / dim, gt.rows);
+} // namespace detail
+
+inline AccuracyStats evaluate_accuracy_exact(const float *dataset, const vector<float> &query, const vector<int> &result,
+                                             const vector<float> &solution_distances, int data_size, int dim, int topk, int checked_queries) {
+    const int query_count = static_cast<int>(query.size() / dim);
+    return detail::evaluate_accuracy(dataset, query, result, solution_distances, dim, topk, min(query_count, checked_queries),
+                                     topk, "exact-check", "exact", [&](int qi, unordered_set<int> &ids) {
+        const auto neighbors = exact_topk(dataset, query, qi, data_size, dim, topk);
+        for (const auto &neighbor : neighbors)
+            ids.insert(neighbor.second);
+        return neighbors.front();
+    });
+}
+
+inline AccuracyStats evaluate_accuracy_with_gt(const float *dataset, const vector<float> &query, const GroundTruth &gt,
+                                               const vector<int> &result, const vector<float> &solution_distances,
+                                               int data_size, int dim, int topk) {
+    const int checked_queries = min(static_cast<int>(query.size() / dim), gt.rows);
     const int recall_k = min(topk, gt.width);
-    double total_recall1 = 0.0;
-    double total_recallk = 0.0;
-    double max_distance_error = 0.0;
-    double avg_distance_error = 0.0;
-    double avg_top1_gap = 0.0;
-
-    for (int qi = 0; qi < query_count; qi++) {
-        unordered_set<int> gt_ids;
-        gt_ids.reserve(recall_k * 2);
-        for (int k = 0; k < recall_k; k++) {
-            gt_ids.insert(gt.ids[(size_t)qi * gt.width + k]);
+    return detail::evaluate_accuracy(dataset, query, result, solution_distances, dim, topk, checked_queries, recall_k,
+                                     "gt-check", "gt top1", [&](int qi, unordered_set<int> &ids) {
+        const auto *row = gt.ids.data() + static_cast<size_t>(qi) * gt.width;
+        for (int k = 0; k < recall_k; ++k) {
+            const int id = row[k];
+            if (id < 0 || id >= data_size)
+                throw std::runtime_error("ground truth ID is outside the base row range");
+            ids.insert(id);
         }
-
-        int hit = 0;
-        for (int k = 0; k < topk; k++) {
-            const int id = result[qi * topk + k];
-            if (gt_ids.count(id))
-                hit++;
-            const float real = calc_l2_sqr(dataset, id, query, qi, dim);
-            const double err = std::fabs(real - solution_distances[qi * topk + k]);
-            max_distance_error = max(max_distance_error, err);
-            avg_distance_error += err;
-        }
-
-        const int gt_top1 = gt.ids[(size_t)qi * gt.width];
-        total_recall1 += result[qi * topk] == gt_top1;
-        total_recallk += hit * 1.0 / recall_k;
-        const float gt_top1_dist = calc_l2_sqr(dataset, gt_top1, query, qi, dim);
-        avg_top1_gap += solution_distances[qi * topk] - gt_top1_dist;
-    }
-
-    AccuracyStats stats;
-    stats.checked_queries = query_count;
-    stats.recall_k = recall_k;
-    stats.recall1 = total_recall1 / query_count;
-    stats.recallk = total_recallk / query_count;
-    stats.avg_distance_error = avg_distance_error / (query_count * topk);
-    stats.max_distance_error = max_distance_error;
-    stats.avg_top1_gap = avg_top1_gap / query_count;
-    stats.top1_gap_label = "gt top1";
-    cout << "gt-check queries: " << stats.checked_queries << endl;
-    cout << "recall@1: " << stats.recall1 << endl;
-    cout << "recall@" << recall_k << ": " << stats.recallk << endl;
-    cout << "avg returned distance abs error: " << stats.avg_distance_error << endl;
-    cout << "max returned distance abs error: " << stats.max_distance_error << endl;
-    cout << "avg top1 distance gap vs gt top1: " << stats.avg_top1_gap << endl;
-    return stats;
+        return pair{calc_l2_sqr(dataset, row[0], query, qi, dim), row[0]};
+    });
 }
 
 } // namespace benchmark
