@@ -8,7 +8,9 @@
 #include "build/GraphTypes.h"
 #include "common/Logger.h"
 
+#include <algorithm>
 #include <memory>
+#include <stdexcept>
 #include <vector>
 
 #if defined(__GLIBC__)
@@ -33,14 +35,20 @@ struct RNNDescent {
     void build(const FloatMatrixView &data_view, bool verbose, const BuildConfig &build_config,
                const SearchConfig &search_config) {
         data_view.validate("build data");
+        const int row_count = data_view.row_count();
+        if (row_count < 4)
+            throw std::invalid_argument("graph build requires at least four rows");
         SelectedDistanceComputerFactory::validate_quantization(search_config.graph_quantization);
-        const BuildConfig safe_build_config = config::sanitize_build_config(build_config);
-        const SearchConfig safe_search_config = config::sanitize_search_config(search_config, 1, data_view.row_count());
+        auto safe_build_config = config::sanitize_build_config(build_config);
+        safe_build_config.S = std::min(safe_build_config.S, row_count);
+        // Each padded adjacency group requires four distinct row IDs.
+        safe_build_config.K0 = std::min(safe_build_config.K0, row_count / 4 * 4);
+        const SearchConfig safe_search_config = config::sanitize_search_config(search_config, 1, row_count);
         reset();
 
         Logger::info(verbose, "Parameters: S=%d, R=%d, T1=%d, T2=%d; Point=%d; numThreadsMax=%d\n",
                      safe_build_config.S, safe_build_config.R, safe_build_config.T1, safe_build_config.T2,
-                     data_view.row_count(), safe_search_config.num_threads);
+                     row_count, safe_search_config.num_threads);
 
         GraphBuilder builder(data_view, verbose, safe_build_config);
         auto graph_result = builder.build();

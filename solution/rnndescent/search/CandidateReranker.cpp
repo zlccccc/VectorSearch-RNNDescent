@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <functional>
-#include <limits>
 #include <utility>
 
 #include "../common/Assertions.h"
@@ -97,8 +96,7 @@ void CandidateReranker::write_topk(std::vector<SingleNeighbor> &candidates, cons
         result.indices_ptr()[i] = candidates[i].id;
         result.distances_ptr()[i] = candidates[i].distance;
     }
-    std::fill_n(result.indices_ptr() + kept, topk - kept, -1);
-    std::fill_n(result.distances_ptr() + kept, topk - kept, std::numeric_limits<float>::infinity());
+    result.pad_after(kept);
 }
 
 } // namespace rnndescent

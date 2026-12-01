@@ -2,6 +2,8 @@
 
 #include "Assertions.h"
 
+#include <algorithm>
+#include <limits>
 #include <vector>
 
 namespace rnndescent {
@@ -83,6 +85,11 @@ struct SearchResultView {
     int *indices_ptr() const { return indices_; }
     float *distances_ptr() const { return distances_; }
     int topk() const { return topk_; }
+
+    void pad_after(std::size_t count) const {
+        std::fill(indices_ + count, indices_ + topk_, -1);
+        std::fill(distances_ + count, distances_ + topk_, std::numeric_limits<float>::infinity());
+    }
 
     SearchResultView slice(int queryid) const {
         validate();

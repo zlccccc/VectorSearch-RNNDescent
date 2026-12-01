@@ -53,6 +53,9 @@ TEST(MutableSolutionTest, AppliesBatchesAndPreservesIdsAcrossRebuildAndReset) {
     EXPECT_THAT(result_ids, ::testing::ElementsAre(6, 5, 4, 2, 1, 0, 8, -1, 8, 6, 5, 4, 2, 1, 0, -1));
     EXPECT_EQ(distances[6], 400);
     EXPECT_EQ(distances[7], std::numeric_limits<float>::infinity());
+    solution.search_batch({0, 4}, ids, 1);
+    EXPECT_THAT(ids, ::testing::ElementsAre(0, 4));
+    EXPECT_THAT(solution.distance_buffer(), ::testing::ElementsAre(0, 0));
     solution.search({0}, ids, 4);
     EXPECT_THAT(ids, ::testing::ElementsAre(0, 1, 2, 4));
     EXPECT_THAT(solution.insert({40}), ::testing::ElementsAre(9));
@@ -95,6 +98,10 @@ TEST(MutableSolutionTest, FillsTopKWhenDeletedRowsExhaustGraphCandidates) {
     ASSERT_EQ(solution.erase({20}), 1);
     solution.search({0}, ids, 2);
     EXPECT_THAT(ids, ::testing::ElementsAre(21, 22));
+    solution.search_batch({0, 23}, ids, 4);
+    const auto missing = std::numeric_limits<float>::infinity();
+    EXPECT_THAT(ids, ::testing::ElementsAre(21, 22, 23, -1, 23, 22, 21, -1));
+    EXPECT_THAT(solution.distance_buffer(), ::testing::ElementsAre(441, 484, 529, missing, 0, 1, 4, missing));
 }
 
 TEST(MutableSolutionTest, ReencodesDeltaAfterInsertAndAfterDeletingAnOutlier) {
@@ -152,6 +159,17 @@ TEST(MutableSolutionTest, FailedRebuildPreservesSearchableUpdates) {
     EXPECT_THAT(solution.insert({9}), ::testing::ElementsAre(9));
 }
 #endif
+
+TEST(RNNDescentTest, BoundsSmallGraphSamplingAndPadding) {
+    const std::array<float, 7> base{0, 1, 2, 3, 4, 5, 6};
+    rnndescent::RNNDescent::BuildConfig build;
+    build.T1 = build.T2 = 1;
+    build.num_threads = 1;
+    rnndescent::RNNDescent graph({base.data(), 7, 1}, false, build, {});
+    EXPECT_EQ(graph.final_graph_neighbors.size(), base.size());
+    EXPECT_THROW(graph.build({base.data(), 3, 1}, false, build, {}), std::invalid_argument);
+    EXPECT_EQ(graph.final_graph_neighbors.size(), base.size());
+}
 
 TEST(SolutionTest, BuildsSearchesAndResetsWithPcaAndCache) {
     constexpr int dim = 65;

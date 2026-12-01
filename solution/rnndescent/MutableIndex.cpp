@@ -152,16 +152,35 @@ void MutableIndex::search(const FloatMatrixView &queries, const SearchResultView
 
     const int topk = result.topk();
     const auto &main = main_->rows;
-    if (topk <= main_->entry_limit && delta_.live_count == 0 && main.live_count == main.row_count() &&
-        main.metadata.back().id == main.row_count() - 1) {
+    if (topk <= main_->entry_limit && delta_.live_count == 0 && main.live_count == main.row_count()) {
+        // The snapshot keeps rows in public ID order, including after a rebuild.
+        const bool has_id_gaps = main.metadata.back().id != main.row_count() - 1;
         main_->graph->search(queries, result);
+        if (has_id_gaps) {
+            auto *ids = result.indices_ptr();
+            const auto count = static_cast<std::size_t>(query_count) * topk;
+            for (std::size_t i = 0; i < count; ++i)
+                ids[i] = main.metadata[ids[i]].id;
+        }
         return;
     }
     const int main_topk = std::min(topk, main.live_count);
     const int delta_topk = std::min(topk, delta_.live_count);
     const auto main_results = search_main(queries, main_topk);
-    if (delta_topk > 0)
-        prepare_delta(queries);
+    if (delta_topk == 0) {
+        for (int q = 0; q < query_count; ++q) {
+            const auto output = result.slice(q);
+            if (main_results) {
+                const auto row = main_results->slice(q);
+                std::copy_n(row.indices_ptr(), main_topk, output.indices_ptr());
+                std::copy_n(row.distances_ptr(), main_topk, output.distances_ptr());
+            }
+            output.pad_after(main_topk);
+        }
+        return;
+    }
+
+    prepare_delta(queries);
     const int fp32_budget = search_config_.fp32_refine_max > 0 ? search_config_.fp32_refine_max
                                                            : RNNDescent::SearchConfig{}.fp32_refine_max;
     // The graph search already dispatched its workers. Run small delta scans on the caller.
@@ -177,13 +196,11 @@ void MutableIndex::search(const FloatMatrixView &queries, const SearchResultView
 
     const auto search_row = [&](int q, std::vector<SingleNeighbor> &candidates) {
         candidates.clear();
-        if (delta_topk > 0) {
-            for (int row = 0; row < delta_.live_count; ++row)
-                candidates.emplace_back(row, 0.0f);
-            delta_reranker_->rerank_flat(q, candidates, fp32_budget, delta_topk);
-            for (auto &candidate : candidates)
-                candidate.id = delta_.metadata[candidate.id].id;
-        }
+        for (int row = 0; row < delta_.live_count; ++row)
+            candidates.emplace_back(row, 0.0f);
+        delta_reranker_->rerank_flat(q, candidates, fp32_budget, delta_topk);
+        for (auto &candidate : candidates)
+            candidate.id = delta_.metadata[candidate.id].id;
         if (main_results) {
             const auto row = main_results->slice(q);
             for (int i = 0; i < main_topk; ++i)
@@ -218,12 +235,8 @@ std::unique_ptr<MutableIndex::MainSnapshot> MutableIndex::build_snapshot(VectorR
     if (count < 4 || (pca_config_.applies_to(dimension_) && count < pca_config_.out_dim))
         return snapshot;
 
-    auto build_config = build_config_;
-    build_config.S = std::min(build_config.S, count);
-    // Padded adjacency rows must fit four distinct IDs per group.
-    build_config.K0 = std::min(build_config.K0, count / 4 * 4);
     snapshot->entry_limit = config::sanitize_search_config(search_config_, 1, count).num_initialize;
-    snapshot->graph = std::make_unique<IndexRNNDescent>(dimension_, false, build_config, search_config_, pca_config_);
+    snapshot->graph = std::make_unique<IndexRNNDescent>(dimension_, false, build_config_, search_config_, pca_config_);
     snapshot->graph->build(snapshot->rows.view(dimension_));
     return snapshot;
 }
