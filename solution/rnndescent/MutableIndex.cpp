@@ -21,9 +21,28 @@ void validate_finite(const float *data, std::size_t count) {
 } // namespace
 
 bool MutableIndex::VectorRows::erase(int id) {
-    const auto row = std::lower_bound(metadata.begin(), metadata.end(), id,
-                                      [](const RowState &row, int id) { return row.id < id; });
-    if (row == metadata.end() || row->id != id || row->deleted)
+    if (metadata.empty() || id < metadata.front().id || id > metadata.back().id)
+        return false;
+
+    const int first_id = metadata.front().id;
+    const int offset = id - first_id;
+    const int last_row = row_count() - 1;
+    const int gaps = metadata.back().id - first_id - last_row;
+    auto row = metadata.begin();
+    if (gaps == 0) {
+        row += offset;
+    } else {
+        auto first = metadata.begin();
+        auto last = metadata.end();
+        constexpr int max_narrow_search_gaps = 1024;
+        if (gaps <= max_narrow_search_gaps) {
+            // A matching row is at offset minus the number of missing IDs before it.
+            first += std::max(0, offset - gaps);
+            last = metadata.begin() + (std::min(offset, last_row) + 1);
+        }
+        row = std::lower_bound(first, last, id, [](const RowState &candidate, int id) { return candidate.id < id; });
+    }
+    if (row->id != id || row->deleted)
         return false;
     row->deleted = true;
     --live_count;
@@ -241,11 +260,14 @@ std::unique_ptr<MutableIndex::MainSnapshot> MutableIndex::build_snapshot(VectorR
     return snapshot;
 }
 
-void MutableIndex::MainSnapshot::prepare_exact_search(const FloatMatrixView &queries) {
-    const auto matrix = rows.view(queries.dimension());
-    if (!exact)
+MyDistanceComputer &MutableIndex::MainSnapshot::prepare_exact_search(const FloatMatrixView &queries, bool graph_searched) {
+    if (!graph && !exact) {
+        const auto matrix = rows.view(queries.dimension());
         exact = SelectedDistanceComputerFactory::create_refine_search(matrix.data_ptr(), matrix.row_count(), matrix.dimension());
-    exact->set_query(queries.data_ptr(), queries.row_count());
+    }
+    auto &distance = graph ? graph->exact_distance_computer() : *exact;
+    if (!graph_searched)
+        distance.set_query(queries.data_ptr(), queries.row_count());
 
     if (exact_candidates.empty()) {
         exact_candidates.reserve(rows.live_count);
@@ -254,6 +276,7 @@ void MutableIndex::MainSnapshot::prepare_exact_search(const FloatMatrixView &que
                 exact_candidates.emplace_back(row, 0.0f);
         }
     }
+    return distance;
 }
 
 std::optional<SearchResultView> MutableIndex::search_main(const FloatMatrixView &queries, int topk) {
@@ -271,6 +294,7 @@ std::optional<SearchResultView> MutableIndex::search_main(const FloatMatrixView 
         main_->graph->search(queries, results);
 
     auto &exact_candidates = main_->exact_candidates;
+    MyDistanceComputer *exact = nullptr;
     std::vector<SingleNeighbor> exact_topk;
     for (int q = 0; q < queries.row_count(); ++q) {
         const auto result = results.slice(q);
@@ -286,11 +310,11 @@ std::optional<SearchResultView> MutableIndex::search_main(const FloatMatrixView 
         }
         if (found == topk)
             continue;
-        if (exact_topk.empty()) {
-            main_->prepare_exact_search(queries);
+        if (!exact) {
+            exact = &main_->prepare_exact_search(queries, fetch > 0);
             exact_topk.resize(topk);
         }
-        main_->exact->score_candidates(q, exact_candidates.data(), exact_candidates.size());
+        exact->score_candidates(q, exact_candidates.data(), exact_candidates.size());
         // Leave the live rows in storage order for the next FP32 scan.
         std::partial_sort_copy(exact_candidates.begin(), exact_candidates.end(), exact_topk.begin(), exact_topk.end(),
                                SingleNeighbor::closer_by_distance_and_id);

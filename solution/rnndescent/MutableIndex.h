@@ -47,7 +47,7 @@ class MutableIndex {
         std::unique_ptr<MyDistanceComputer> exact;
         std::vector<SingleNeighbor> exact_candidates;
 
-        void prepare_exact_search(const FloatMatrixView &queries);
+        MyDistanceComputer &prepare_exact_search(const FloatMatrixView &queries, bool graph_searched);
     };
 
     int checked_row_count(const std::vector<float> &vectors) const;

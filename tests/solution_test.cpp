@@ -56,8 +56,11 @@ TEST(MutableSolutionTest, AppliesBatchesAndPreservesIdsAcrossRebuildAndReset) {
     solution.search_batch({0, 4}, ids, 1);
     EXPECT_THAT(ids, ::testing::ElementsAre(0, 4));
     EXPECT_THAT(solution.distance_buffer(), ::testing::ElementsAre(0, 0));
+    solution.search({10}, ids, 7);
+    EXPECT_THAT(ids, ::testing::ElementsAre(6, 5, 4, 2, 1, 0, 8));
     solution.search({0}, ids, 4);
     EXPECT_THAT(ids, ::testing::ElementsAre(0, 1, 2, 4));
+    EXPECT_EQ(solution.erase({3, 7, std::numeric_limits<int>::min(), std::numeric_limits<int>::max()}), 0);
     EXPECT_THAT(solution.insert({40}), ::testing::ElementsAre(9));
     EXPECT_EQ(solution.erase({0, 1, 2, 4, 5, 6, 8, 9}), 8);
     solution.rebuild();

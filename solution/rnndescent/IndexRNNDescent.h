@@ -38,6 +38,11 @@ struct IndexRNNDescent {
 
   public:
 
+    MyDistanceComputer &exact_distance_computer() {
+        RNNDESCENT_ASSERT_MSG(reranker != nullptr, "index has not been built");
+        return reranker->exact_distance_computer();
+    }
+
     void set_single_query_limits(int candidates_per_worker, int expansions_per_worker) {
         if (candidates_per_worker < 0 || expansions_per_worker < 0)
             throw std::runtime_error("single-query limits must be non-negative");

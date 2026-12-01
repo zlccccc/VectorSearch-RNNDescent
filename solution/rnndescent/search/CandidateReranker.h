@@ -18,6 +18,7 @@ class CandidateReranker {
                       std::unique_ptr<MyDistanceComputer> quantized = nullptr);
 
     void set_queries(const FloatMatrixView &queries);
+    MyDistanceComputer &exact_distance_computer() { return *fp32_; }
     bool uses_graph_ordered_codes() const { return graph_ordered_codes_; }
 
     // Retain Top K with original IDs and FP32 distances. Sort only when writing results.
