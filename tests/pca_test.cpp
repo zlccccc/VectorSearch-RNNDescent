@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <gtest/gtest.h>
+#include <limits>
 #include <vector>
 
 namespace tests {
@@ -43,14 +44,25 @@ TEST(PCAProjectionTest, ProjectsOntoTheLeadingCenteredAxis) {
     }
 }
 
-TEST(PCAProjectionTest, OrdersTwoProjectedQueries) {
+TEST(PCAProjectionTest, OrdersProjectedQueriesAndReusesBuffers) {
     constexpr int input_dim = 5, output_dim = 4;
     const std::vector<float> base(input_dim * input_dim, 0.0f);
-    const rnndescent::PCAProjection pca(rnndescent::FloatMatrixView::from_vector(base, input_dim), output_dim);
-    const std::vector<float> projected{2, 2, 2, 2, -1, -1, -1, -1};
-    EXPECT_EQ(pca.query_order(rnndescent::FloatMatrixView::from_vector(projected, output_dim)),
-              (std::vector<int>{1, 0}));
+    rnndescent::PCAProjection pca(rnndescent::FloatMatrixView::from_vector(base, input_dim), output_dim);
+    std::vector<float> projected{2, 2, 2, 2, -1, -1, -1, -1, -1, -1, -1, -1};
+    const auto batch = rnndescent::FloatMatrixView::from_vector(projected, output_dim);
+    EXPECT_EQ(pca.query_order(batch), (std::vector<int>{1, 2, 0}));
     EXPECT_TRUE(pca.query_order({projected.data(), 1, output_dim}).empty());
+    const int *order = pca.prepare_query_order(batch);
+    ASSERT_NE(order, nullptr);
+    EXPECT_EQ((std::vector<int>{order, order + 3}), (std::vector<int>{1, 2, 0}));
+    EXPECT_EQ(pca.prepare_query_order({projected.data(), 1, output_dim}), nullptr);
+
+    projected[0] = std::numeric_limits<float>::infinity();
+    EXPECT_EQ(pca.prepare_query_order(batch), nullptr);
+    projected[0] = 2;
+    order = pca.prepare_query_order({projected.data(), 2, output_dim});
+    ASSERT_NE(order, nullptr);
+    EXPECT_EQ((std::vector<int>{order, order + 2}), (std::vector<int>{1, 0}));
 }
 
 TEST(PCAProjectionTest, SampledTrainingPreservesTheLeadingAxisAcrossBatches) {

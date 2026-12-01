@@ -5,6 +5,7 @@
 #include <cblas.h>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <numeric>
 #include <random>
 #include <utility>
@@ -289,19 +290,37 @@ FloatMatrixView PCAProjection::project_queries(const FloatMatrixView &queries, i
 }
 
 std::vector<int> PCAProjection::query_order(const FloatMatrixView &projected) const {
-    constexpr int axes = 4;
+    std::vector<OrderCoordinates> coordinates;
+    std::vector<std::uint64_t> keys;
+    std::vector<int> order;
+    build_query_order(projected, coordinates, keys, order);
+    return order;
+}
+
+const int *PCAProjection::prepare_query_order(const FloatMatrixView &projected) {
+    build_query_order(projected, query_coordinates_, query_keys_, query_order_);
+    return query_order_.empty() ? nullptr : query_order_.data();
+}
+
+void PCAProjection::build_query_order(const FloatMatrixView &projected, std::vector<OrderCoordinates> &coordinates,
+                                     std::vector<std::uint64_t> &keys, std::vector<int> &order) const {
     const int count = projected.row_count();
-    if (count <= 1 || output_dimension_ < axes)
-        return {};
+    if (count <= 1 || output_dimension_ < order_axes) {
+        order.clear();
+        return;
+    }
     projected.validate("projected queries");
     RNNDESCENT_ASSERT_MSG(projected.dimension() == output_dimension_, "projected query dimension mismatch");
 
     const int block_size = hadamard_block_size(output_dimension_);
-    std::vector<std::array<float, axes>> coordinates(count);
+    coordinates.resize(count);
+    OrderCoordinates minima, maxima;
+    minima.fill(std::numeric_limits<float>::infinity());
+    maxima.fill(-std::numeric_limits<float>::infinity());
     for (int i = 0; i < count; ++i) {
         const float *row = projected.row_ptr(i);
         float a = 0, b = 0, c = 0, d = 0;
-        for (int j = 0; j < block_size; j += axes) {
+        for (int j = 0; j < block_size; j += order_axes) {
             a += row[j];
             b += row[j + 1];
             c += row[j + 2];
@@ -310,41 +329,39 @@ std::vector<int> PCAProjection::query_order(const FloatMatrixView &projected) co
         // Recover the leading principal coordinates up to a fixed sign and scale.
         // The first Hadamard block contains all four when its size is at least four.
         coordinates[i] = {a + b + c + d, a - b + c - d, a + b - c - d, a - b - c + d};
-    }
-
-    auto minima = coordinates.front();
-    auto maxima = minima;
-    for (const auto &row : coordinates) {
-        for (int j = 0; j < axes; ++j) {
-            if (!std::isfinite(row[j]))
-                return {};
-            minima[j] = std::min(minima[j], row[j]);
-            maxima[j] = std::max(maxima[j], row[j]);
+        for (int j = 0; j < order_axes; ++j) {
+            const float value = coordinates[i][j];
+            if (!std::isfinite(value)) {
+                order.clear();
+                return;
+            }
+            minima[j] = std::min(minima[j], value);
+            maxima[j] = std::max(maxima[j], value);
         }
     }
     constexpr double max_coordinate = 255;
-    std::array<double, axes> scales;
-    for (int j = 0; j < axes; ++j) {
+    std::array<double, order_axes> scales;
+    for (int j = 0; j < order_axes; ++j) {
         const double range = static_cast<double>(maxima[j]) - minima[j];
         scales[j] = range > 0 ? max_coordinate / range : 0;
     }
 
-    std::vector<std::pair<std::uint32_t, int>> keys(count);
+    keys.resize(count);
     for (int i = 0; i < count; ++i) {
         std::uint32_t key = 0;
-        for (int j = 0; j < axes; ++j) {
+        for (int j = 0; j < order_axes; ++j) {
             const double scaled = (static_cast<double>(coordinates[i][j]) - minima[j]) * scales[j];
             const auto bin = static_cast<std::uint32_t>(std::clamp(scaled, 0.0, max_coordinate));
             key |= spread_coordinate_bits(bin) << j;
         }
-        keys[i] = {key, i};
+        // A single integer sorts first by Morton key, then by query ID.
+        keys[i] = (std::uint64_t{key} << 32) | static_cast<std::uint32_t>(i);
     }
     std::sort(keys.begin(), keys.end());
 
-    std::vector<int> order(count);
+    order.resize(count);
     for (int i = 0; i < count; ++i)
-        order[i] = keys[i].second;
-    return order;
+        order[i] = static_cast<std::uint32_t>(keys[i]);
 }
 
 } // namespace rnndescent

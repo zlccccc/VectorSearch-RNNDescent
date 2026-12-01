@@ -100,10 +100,9 @@ struct IndexRNNDescent {
         rnndescent->graph_distance_computer->set_query(graph_queries.data_ptr(), n);
         sample.stage(search::QueryStage::GraphEncode);
 
-        const auto ordered_queries = n > 1 && search_config.reorder_query_batch && pca
-                                         ? pca->query_order(graph_queries)
-                                         : std::vector<int>{};
-        const int *const query_order = ordered_queries.empty() ? nullptr : ordered_queries.data();
+        const int *const query_order = n > 1 && search_config.reorder_query_batch && pca
+                                          ? pca->prepare_query_order(graph_queries)
+                                          : nullptr;
         sample.stage(search::QueryStage::Ordering);
         if (n == 1 && search_config.single_query_threads > 1) {
             rnndescent->search_single_parallel(0, *reranker, search_config, result);

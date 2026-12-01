@@ -2,6 +2,8 @@
 
 #include "common/Views.h"
 
+#include <array>
+#include <cstdint>
 #include <vector>
 
 namespace rnndescent {
@@ -25,15 +27,25 @@ class PCAProjection {
     FloatMatrixView project_queries(const FloatMatrixView &queries, int num_threads = 1);
     // Returns query IDs in execution order, or an empty vector for input order.
     std::vector<int> query_order(const FloatMatrixView &projected) const;
+    // Reuses internal storage until the next preparation. Null selects input order.
+    const int *prepare_query_order(const FloatMatrixView &projected);
 
   private:
+    static constexpr int order_axes = 4;
+    using OrderCoordinates = std::array<float, order_axes>;
+
     void apply_simd(const FloatMatrixView &input, const MutableFloatMatrixView &output, int workers) const;
+    void build_query_order(const FloatMatrixView &projected, std::vector<OrderCoordinates> &coordinates,
+                           std::vector<std::uint64_t> &keys, std::vector<int> &order) const;
 
     int input_dimension_;
     int output_dimension_;
     std::vector<float> components_;
     std::vector<float> bias_;
     std::vector<float> query_buffer_;
+    std::vector<OrderCoordinates> query_coordinates_;
+    std::vector<std::uint64_t> query_keys_;
+    std::vector<int> query_order_;
 };
 
 } // namespace rnndescent
