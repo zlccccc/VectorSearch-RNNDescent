@@ -3,6 +3,7 @@
 #include "../../common/HugePages.h"
 #include "../../common/Logger.h"
 #include "../MyDistanceComputer.h"
+#include "../QueryPrefetch.h"
 #include "../utils.h"
 #include "NeighborsStorageBase.h"
 #include "QuantizedKernelBase.h"
@@ -194,6 +195,10 @@ class QuantizedDistanceComputer final : public MyDistanceComputer {
         size_t i = 0;
         for (; i + 4 <= count; i += 4) {
             auto *group = candidates + i;
+            if constexpr (!Encoding::supports_cache) {
+                if (i + 8 <= count)
+                    detail::prefetch_candidate_rows(group + 4, [this](int id) { return row(id); });
+            }
             const auto products = Kernel::dot4(code, row(group[0].id), row(group[1].id),
                                                row(group[2].id), row(group[3].id), stride_);
             for (int j = 0; j < 4; ++j)

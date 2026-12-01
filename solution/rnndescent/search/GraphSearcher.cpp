@@ -1,5 +1,6 @@
 #include "GraphSearcher.h"
 #include "CandidateReranker.h"
+#include "../discomputer/QueryPrefetch.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -296,6 +297,9 @@ void GraphSearcher::search_from_entries(int threadid, int queryid, const config:
         // Only the closest search_L candidates are eligible for expansion.
         while (smallest_pos < search_L && (!LimitExpansions || remaining_expansions > 0)) {
             const int beam_limit = LimitExpansions ? std::min(beam_size, remaining_expansions) : beam_size;
+            if constexpr (!SharedVisit)
+                detail::prefetch_beam_headers(storage_.final_graph_neighbors.data(), retset.data(),
+                                              smallest_pos, search_L, beam_limit);
             size_t score_count = 0;
             auto *next_span = neighbor_spans;
             for (int beam = 0; smallest_pos < search_L && beam < beam_limit; smallest_pos++) {
@@ -313,11 +317,13 @@ void GraphSearcher::search_from_entries(int threadid, int queryid, const config:
                     --remaining_expansions;
 
                 sample.adjacency_ready();
-                // Overlap the next record's header load with scoring this neighborhood.
-                if (beam < beam_limit && smallest_pos + 1 < search_L) {
-                    const int next = retset[smallest_pos + 1].id;
-                    if (next >= 0)
-                        storage_.final_graph_neighbors[next].prefetch_header();
+                if constexpr (SharedVisit) {
+                    // Overlap the next record's header load with scoring this neighborhood.
+                    if (beam < beam_limit && smallest_pos + 1 < search_L) {
+                        const int next = retset[smallest_pos + 1].id;
+                        if (next >= 0)
+                            storage_.final_graph_neighbors[next].prefetch_header();
+                    }
                 }
                 // Score the full neighborhood before filtering and deduplicating candidates.
                 // GIST1M (AVX2, 64D PCA, 16 threads, L=2560, refine=2048):

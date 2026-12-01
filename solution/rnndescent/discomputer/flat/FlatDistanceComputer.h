@@ -2,6 +2,7 @@
 
 #include "../../common/HugePages.h"
 #include "../MyDistanceComputer.h"
+#include "../QueryPrefetch.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -87,6 +88,8 @@ template <class Kernel> class FlatDistanceComputer final : public MyDistanceComp
         const size_t end4 = count / 4 * 4;
         for (size_t i = 0; i < end4; i += 4) {
             auto *group = candidates + i;
+            if (i + 4 < end4)
+                detail::prefetch_candidate_rows(group + 4, [&](int id) { return base + id * d; });
             const auto dots = Kernel::dot4(q, base + group[0].id * d, base + group[1].id * d,
                                           base + group[2].id * d, base + group[3].id * d, d);
             for (int lane = 0; lane < 4; ++lane)
