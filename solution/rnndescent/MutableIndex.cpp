@@ -185,20 +185,18 @@ void MutableIndex::search(const FloatMatrixView &queries, const SearchResultView
     }
     const int main_topk = std::min(topk, main.live_count);
     const int delta_topk = std::min(topk, delta_.live_count);
-    const auto main_results = search_main(queries, main_topk);
-    if (delta_topk == 0) {
-        for (int q = 0; q < query_count; ++q) {
-            const auto output = result.slice(q);
-            if (main_results) {
-                const auto row = main_results->slice(q);
-                std::copy_n(row.indices_ptr(), main_topk, output.indices_ptr());
-                std::copy_n(row.distances_ptr(), main_topk, output.distances_ptr());
-            }
-            output.pad_after(main_topk);
-        }
-        return;
+    if (main_topk > 0)
+        search_main(queries, result, main_topk);
+    if (delta_topk > 0) {
+        merge_delta(queries, result, main_topk, delta_topk);
+    } else if (main_topk < topk) {
+        for (int q = 0; q < query_count; ++q)
+            result.slice(q).pad_after(main_topk);
     }
+}
 
+void MutableIndex::merge_delta(const FloatMatrixView &queries, const SearchResultView &result, int main_topk, int delta_topk) {
+    const int query_count = queries.row_count();
     prepare_delta(queries);
     const int fp32_budget = search_config_.fp32_refine_max > 0 ? search_config_.fp32_refine_max
                                                            : RNNDescent::SearchConfig{}.fp32_refine_max;
@@ -220,12 +218,10 @@ void MutableIndex::search(const FloatMatrixView &queries, const SearchResultView
         delta_reranker_->rerank_flat(q, candidates, fp32_budget, delta_topk);
         for (auto &candidate : candidates)
             candidate.id = delta_.metadata[candidate.id].id;
-        if (main_results) {
-            const auto row = main_results->slice(q);
-            for (int i = 0; i < main_topk; ++i)
-                candidates.emplace_back(row.indices_ptr()[i], row.distances_ptr()[i]);
-        }
-        CandidateReranker::write_topk(candidates, result.slice(q));
+        const auto output = result.slice(q);
+        for (int i = 0; i < main_topk; ++i)
+            candidates.emplace_back(output.indices_ptr()[i], output.distances_ptr()[i]);
+        CandidateReranker::write_topk(candidates, output);
     };
     if (workers == 1) {
         for (int q = 0; q < query_count; ++q)
@@ -279,33 +275,38 @@ MyDistanceComputer &MutableIndex::MainSnapshot::prepare_exact_search(const Float
     return distance;
 }
 
-std::optional<SearchResultView> MutableIndex::search_main(const FloatMatrixView &queries, int topk) {
-    if (topk == 0)
-        return std::nullopt;
+void MutableIndex::search_main(const FloatMatrixView &queries, const SearchResultView &result, int topk) {
     const auto &rows = main_->rows;
     const int deleted = rows.row_count() - rows.live_count;
-    const int fetch = topk <= main_->entry_limit ? std::min(main_->entry_limit, topk + std::min(topk, deleted)) : 0;
-    const int stride = std::max(fetch, topk);
-    const auto count = static_cast<std::size_t>(queries.row_count()) * stride;
-    main_ids_.resize(count);
-    main_distances_.resize(count);
-    const auto results = SearchResultView::from_vectors(main_ids_, main_distances_, stride);
-    if (fetch > 0)
-        main_->graph->search(queries, results);
+    const int entry_limit = main_->entry_limit;
+    const int fetch = topk <= entry_limit ? topk + std::min({topk, deleted, entry_limit - topk}) : 0;
+    auto graph_results = result;
+    if (fetch > 0) {
+        if (fetch != result.topk()) {
+            const auto count = static_cast<std::size_t>(queries.row_count()) * fetch;
+            graph_ids_.resize(count);
+            graph_distances_.resize(count);
+            graph_results = SearchResultView::from_vectors(graph_ids_, graph_distances_, fetch);
+        }
+        main_->graph->search(queries, graph_results);
+    }
 
     auto &exact_candidates = main_->exact_candidates;
     MyDistanceComputer *exact = nullptr;
     std::vector<SingleNeighbor> exact_topk;
     for (int q = 0; q < queries.row_count(); ++q) {
-        const auto result = results.slice(q);
-        auto *ids = result.indices_ptr();
-        auto *distances = result.distances_ptr();
+        const auto output = result.slice(q);
+        auto *ids = output.indices_ptr();
+        auto *distances = output.distances_ptr();
         int found = 0;
-        for (int i = 0; i < fetch && found < topk; ++i) {
-            const auto &row = rows.metadata[ids[i]];
-            if (!row.deleted) {
-                ids[found] = row.id;
-                distances[found++] = distances[i];
+        if (fetch > 0) {
+            const auto graph_row = graph_results.slice(q);
+            for (int i = 0; i < fetch && found < topk; ++i) {
+                const auto &row = rows.metadata[graph_row.indices_ptr()[i]];
+                if (!row.deleted) {
+                    ids[found] = row.id;
+                    distances[found++] = graph_row.distances_ptr()[i];
+                }
             }
         }
         if (found == topk)
@@ -323,7 +324,6 @@ std::optional<SearchResultView> MutableIndex::search_main(const FloatMatrixView 
             distances[i] = exact_topk[i].distance;
         }
     }
-    return results;
 }
 
 void MutableIndex::prepare_delta(const FloatMatrixView &queries) {

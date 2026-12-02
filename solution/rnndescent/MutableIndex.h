@@ -3,7 +3,6 @@
 #include "IndexRNNDescent.h"
 
 #include <cstddef>
-#include <optional>
 
 namespace rnndescent {
 
@@ -52,7 +51,8 @@ class MutableIndex {
 
     int checked_row_count(const std::vector<float> &vectors) const;
     std::unique_ptr<MainSnapshot> build_snapshot(VectorRows rows) const;
-    std::optional<SearchResultView> search_main(const FloatMatrixView &queries, int topk);
+    void search_main(const FloatMatrixView &queries, const SearchResultView &result, int topk);
+    void merge_delta(const FloatMatrixView &queries, const SearchResultView &result, int main_topk, int delta_topk);
     void prepare_delta(const FloatMatrixView &queries);
 
     int dimension_;
@@ -63,8 +63,8 @@ class MutableIndex {
     std::unique_ptr<MainSnapshot> main_;
     VectorRows delta_;
     std::unique_ptr<CandidateReranker> delta_reranker_;
-    std::vector<int> main_ids_;
-    std::vector<float> main_distances_;
+    std::vector<int> graph_ids_;
+    std::vector<float> graph_distances_;
     std::vector<std::vector<SingleNeighbor>> candidate_buffers_;
 };
 

@@ -46,10 +46,17 @@ TEST(MutableSolutionTest, AppliesBatchesAndPreservesIdsAcrossRebuildAndReset) {
     EXPECT_THAT(ids, ::testing::ElementsAre(6, 5, 8, 6));
     EXPECT_THAT(solution.distance_buffer(), ::testing::ElementsAre(0, 25, 0, 400));
 
+    std::array<int, 16> result_ids{};
+    std::array<float, 16> distances{};
+    const rnndescent::FloatMatrixView query_view{queries.data(), 2, 1};
+    const rnndescent::SearchResultView result_view{result_ids.data(), distances.data(), 8};
+    solution.search(query_view, result_view);
+    const auto mixed_ids = result_ids;
+    const auto mixed_distances = distances;
     solution.rebuild();
-    std::array<int, 16> result_ids;
-    std::array<float, 16> distances;
-    solution.search({queries.data(), 2, 1}, {result_ids.data(), distances.data(), 8});
+    solution.search(query_view, result_view);
+    EXPECT_EQ(result_ids, mixed_ids);
+    EXPECT_EQ(distances, mixed_distances);
     EXPECT_THAT(result_ids, ::testing::ElementsAre(6, 5, 4, 2, 1, 0, 8, -1, 8, 6, 5, 4, 2, 1, 0, -1));
     EXPECT_EQ(distances[6], 400);
     EXPECT_EQ(distances[7], std::numeric_limits<float>::infinity());
