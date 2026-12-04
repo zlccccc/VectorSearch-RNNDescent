@@ -19,13 +19,15 @@
 | [quantized/Avx2SimdDistanceComputerInt8.h](quantized/Avx2SimdDistanceComputerInt8.h) | AVX2 INT8 四行内核 |
 | [quantized/Avx512SimdDistanceComputerUInt8.h](quantized/Avx512SimdDistanceComputerUInt8.h) | AVX-512 UINT8 的缓存打包、GEMV 与四行算距 |
 | [quantized/NeighborsStorageBase.h](quantized/NeighborsStorageBase.h) | 邻居池、邻接 ID 和范数的存储与分配 |
-| [utils.h](utils.h) | 对齐分配器、访问表和候选表示 |
+| [utils.h](utils.h) | 对齐分配器和候选表示 |
 
 **FlatDistanceComputer 直接引用 FP32 行，并为低精度变体保存编码行。**
 
-默认精排使用当前平台的 FP32 内核，引用调用方的原始底库。底库范数用 `Kernel::dot(row, row, d)` 计算，查询范数由 `Kernel::query_norm` 计算。距离按照 `norm(query) + norm(base) - 2 * dot(query, base)` 组装。
+默认精排使用当前平台的 FP32 内核，引用调用方的原始底库。底库范数用 `Kernel::dot(row, row, d)` 计算，查询范数由 `Kernel::query_norm` 计算。距离按照 `norm(query) + norm(base) - 2 * dot(query, base)` 组装。相同或极接近的向量可能因 FP32 舍入得到接近零的小负值。
 
-默认对原始维度 8 位粗排留下的 Top32 做 FP32 算距。粗排底库按 BFS 顺序编码，保留的候选在 FP32 精排前映射回原始行号。查图在原始维度且两阶段均用 8 位时可直接复用查图分数。`--rerank-quantization fp32` 或 `--fp32-refine-max 0` 将全部图候选直接交给 FP32。
+默认启用原始维度 8 位粗排，候选超出预算时保留 Top32 做 FP32 算距。粗排底库按 BFS 顺序编码，保留的候选在 FP32 精排前映射回原始行号。查图在原始维度且两阶段均用 8 位时可直接复用查图分数。`--rerank-quantization fp32` 或 `--fp32-candidates 0` 将全部图候选直接交给 FP32。
+
+FP32 候选算距会预取下一组原始向量，逐行 UINT4 粗排也会预取下一组量化码。[预取对照](../../../benchmark/v2.3experiments/query-prefetch.md)
 
 `--rerank-quantization uint4` 显式启用 4 位粗排。编码先减去底库逐维均值，再为每行计算偏移和步长。每行保存按 SIMD 块补齐的半字节码以及 12 字节参数及范数。查询按向量量化到有符号 8 位，四路内核在寄存器里解包底库码并执行字节点积。粗排按重建的平方 L2 排序，省略对同一查询恒定的查询平方范数。
 
@@ -71,7 +73,7 @@ score(q, x) = sum_j(code(q)_j - code(x)_j)^2
 | `avx512` | UINT8 | 64 | 512 位 `VPDPBUSD` |
 | `neon` | INT8 | 16 | `SDOT` |
 
-`dimension()` 返回逻辑维度。`code_stride()` 把逻辑维度向上补齐到 `block_bytes` 的倍数。底库与查询只编码逻辑维度，补齐字节均为 0。点积循环处理完整 SIMD 块，范数与填充共同保证补齐部分的平方差为 0。
+`dimension()` 返回逻辑维度，`code_stride()` 返回含补齐的底库行宽，单位为字节。8 位编码每维占 1 字节，行宽是向上补齐到 `block_bytes` 的维度。UINT4 底库每两维占 1 字节，查询仍用有符号字节。底库与查询只编码逻辑维度，点积按完整块处理补零后的行。
 
 BFS 重排通过 `row_order` 指定每个图节点对应的原始行，量化器直接按该顺序编码。`copy_index` 默认复制逻辑码，邻居缓存通过 `include_padding=true` 复制完整行宽。
 

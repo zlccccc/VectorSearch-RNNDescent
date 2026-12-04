@@ -1,8 +1,8 @@
 # RNNDescent 向量检索
 
-本项目提供基于 RNNDescent 的内存向量索引，支持批量建库、Top K 查询、插入、删除和重建。主索引通过近邻图检索，增量向量采用 8 位 SIMD 初排。两路候选都用原始 FP32 空间的平方 L2 距离精排并合并。
+本项目提供基于 RNNDescent 的内存向量索引，支持批量建库、Top K 查询、插入、删除和重建。主库用近邻图检索，可选 PCA、8 位或 UINT4 查图，以及原始维度量化粗排。增量区用 8 位 SIMD 扫描，两路均用原始 FP32 向量精排，再按平方 L2 距离返回 Top K。
 
-后续优化优先减少数据读取和搬运，向量及邻居向量缓存尽量使用 INT8/UINT8 存储。计算按速度选择精度，在目标 Recall 下以端到端性能决定取舍。具体约定见 [开发与验证](docs/development.md)。
+查询支持单条串行、单条查询内并行和批量查询间并行。建好索引后可批量增删，重建会将增量合并进主库并保留有效 ID。优化优先减少数据读取和搬运，在目标 Recall 下用端到端性能衡量取舍。[查询调度](docs/configuration.md#查询调度) · [开发与验证](docs/development.md)
 
 | 内容 | 文档 |
 |---|---|
@@ -12,7 +12,7 @@
 | 建图、PCA、搜索、候选合并和内存组成 | [算法与数据流](docs/architecture.md) |
 | 距离公式、SIMD 内核和邻居缓存扩展 | [测距实现](solution/rnndescent/discomputer/README.md) |
 | 本地测试、GitHub Actions、构建问题定位 | [开发与验证](docs/development.md) |
-| 当前 QPS、Recall 与复测方法 | [Benchmark 性能基准](benchmark/README.md) |
+| 各版本的 QPS、Recall 与复测方法 | [Benchmark 性能基准](benchmark/README.md) |
 | 数据格式、下载、SIFT 与 GIST 测量方法 | [Benchmark 使用](benches/README.md) |
 
 ## 许可声明
@@ -61,7 +61,7 @@ int main() {
 }
 ```
 
-`build(dimension)` 可创建空索引。向量按行连续存储，结果不足 Top K 时以 ID `-1` 和距离 `+∞` 补齐。[C++ 接口与链接示例](docs/api.md)
+`build(dimension)` 可创建空索引。上例的两条底库向量直接按 FP32 搜索。向量按行连续存储，结果不足 Top K 时以 ID `-1` 和距离 `+∞` 补齐。调用方已分配结果缓冲时，可使用视图接口直接写入 ID 和距离。[C++ 接口与链接示例](docs/api.md)
 
 ## SIMD 与量化
 
@@ -69,36 +69,16 @@ int main() {
 
 | 值 | 平台与指令集 |
 |---|---|
-| `native`（默认） | x86-64 按构建机选择 AVX2 或 AVX-512 VNNI，AArch64 使用 NEON Dot Product |
+| `native`（默认） | x86-64 优先选 AVX-512 VNNI 算距内核，否则用 AVX2 INT8。AArch64 使用 NEON Dot Product |
 | `avx2` | x86-64，要求 AVX2 和 FMA |
 | `avx2-uint8` | x86-64，要求 AVX2 和 FMA，使用 0～126 的量化码和字节乘加 |
 | `avx-vnni` | x86-64，要求 AVX2、FMA 和 AVX-VNNI，使用相同量化码和 256 位 VNNI 点积 |
 | `avx512` | x86-64，要求 AVX-512F、BW、VL 和 VNNI |
 | `neon` | AArch64，要求 NEON Dot Product（Linux 的 `asimddp`） |
 
-指令集在编译时选定。运行测试的机器也需要支持所选指令集。
+指令集在编译时选定，运行机器需要支持所选指令集。x86-64 的 `native` 在支持 AVX-VNNI 的机器上也可能选用 AVX2 算距内核。要测试 256 位 VNNI 算距，请显式选择 `-DRNNDESCENT_SIMD=avx-vnni`。
 
-主索引的查图和粗排默认都使用 8 位编码，量化粗排默认保留 32 个候选做 FP32 精排。AVX-VNNI、AVX-512 VNNI 和支持点积的 NEON 构建可用 `--graph-quantization uint4` 选择 4 位查图，用 `--rerank-quantization uint4` 选择 4 位粗排。用 `--rerank-quantization fp32` 可以直接对图搜索送出的候选做 FP32 精排。[参数配置](docs/configuration.md)
-
-### 量化算距
-
-`QuantizedDistanceComputer<Kernel, Encoding>` 为 8 位和 4 位量化共用。编码策略负责参数训练、码布局和分数换算，SIMD 内核负责点积和邻居缓存块。主图的量化底库按 BFS 顺序编码，未缓存的邻居通过四路算距接口读取底库码。[量化算距实现](solution/rnndescent/discomputer/quantized/QuantizedDistanceComputer.h)
-
-| 构建目标 | 量化码 | 每块读取字节数 | 点积内核 |
-|---|---|---:|---|
-| `avx2` | INT8 `[-127, 127]` | 16 | 符号扩位后 `VPMADDWD` |
-| `avx2-uint8` | UINT8 `[0, 126]` | 32 | `VPMADDUBSW` 和 `VPMADDWD` |
-| `avx-vnni` | UINT8 `[0, 126]` | 32 | 256 位 `VPDPBUSD` |
-| `avx512` | UINT8 `[0, 126]` | 64 | 512 位 `VPDPBUSD` |
-| `neon` | INT8 `[-127, 127]` | 16 | `SDOT` |
-
-`Kernel` 提供 `Quantization`、`block_bytes`、`dot`、`dot4` 和 `cached_distances`。建图、查图和邻居缓存用 32 位整数计算量化码的平方 L2，再转成 `float` 用于排序。底库和查询在编码时各计算一次平方范数。测试可将量化分数乘 `scale²`，换回量化输入的距离单位并校验公式。启用 PCA 时，这是投影空间的距离。最终返回原始向量的 FP32 精排距离。
-
-量化索引支持最多 33,286 维，由 INT8 每维最大平方差 `254²` 和有符号 32 位整数上限算出。超过上限会在初始化时直接报错。
-
-`dimension()` 返回逻辑维度，`code_stride()` 返回补零后的行宽。邻居缓存把四条向量的第一个 SIMD 块放在一起，再放四条向量的下一块。新增内核时，让连续读和缓存读都使用 `block_bytes`，然后在平台选择中给算距和邻居缓存绑定同一个 `Kernel`。模板在编译期绑定内核，查询入口仍使用 `MyDistanceComputer` 的接口。
-
-AVX2、AVX512、NEON、CBLAS 的 FP32 算距，以及 NEON 的 FP16 和 INT16，都由 [FlatDistanceComputer.h](solution/rnndescent/discomputer/flat/FlatDistanceComputer.h) 管理查询、平方范数和平方 L2 计算。FP32 直接读取原始行，作为默认精排。FP16 存半精度并用 FP32 累加。INT16 用 64 位整数累加，再乘量化步长的平方换回输入单位。三种 NEON 实现共用向量点积循环和逐元素尾部处理。邻居缓存由前面的 8 位量化实现管理。
+查图和粗排默认配置为 8 位，量化粗排启用时默认保留 32 个候选做 FP32 精排。AVX-VNNI、AVX-512 VNNI 和支持点积的 NEON 构建可分别用 `--graph-quantization uint4` 与 `--rerank-quantization uint4` 选择 4 位编码。用 `--rerank-quantization fp32` 可直接对图搜索送出的候选做 FP32 精排。打开 PCA 只改变建图和查图空间，最终距离仍使用原始向量。[参数配置](docs/configuration.md) · [量化公式、补齐和邻居缓存布局](solution/rnndescent/discomputer/README.md)
 
 ## 测试
 
@@ -117,6 +97,7 @@ ctest --test-dir build -R RecallTest --output-on-failure
 | `NeighborCacheLayoutTest`、`NeighborCacheTest` | 校验四邻居 SIMD 数据布局、ID 重映射、预算用尽时回退以及缓存开关下的距离一致性 |
 | `PCAProjectionTest` | 校验协方差和 Gram 矩阵两条训练路径的主方向、中心化及采样跨批次行为 |
 | `BenchmarkCliTest`、`BenchmarkDataTest` | 校验 CLI、随机模式、邻居池预算和 `.fvecs`、`.bvecs`、`.ivecs` 文件读取 |
+| `RefinementTest`、`CandidateBitmapTest`、`GraphPruningTest` | 校验候选精排、候选去重和局部筛边 |
 | `SolutionTest` | 小数据集建图、查询、重建和重置，用穷举校验 Top K ID 和精排距离，覆盖 PCA、缓存开关和两个索引交替查询 |
 | `MutableSolutionTest` | 批量增删、删除过滤与精确兜底、重建后的 ID 稳定性和失败恢复 |
 | `RecallTest` | 固定随机种子，限制搜索预算，校验 Recall@10、缓存开关下的结果一致性和精排距离 |
@@ -127,10 +108,7 @@ ctest --test-dir build -R RecallTest --output-on-failure
 
 ## Benchmark
 
-- v1.0 归档 SIFT、GIST 的跨设备和多线程结果，以及邻居缓存、候选去重和线程绑核实验。[v1.0 Experiments](benchmark/v1.0experiments/README.md)
-- v1.1 记录批量调度重构前的性能基线，以及紧凑邻接存储、批量算距和大页的同图对照。[v1.1 Experiments](benchmark/v1.1experiments/README.md)
-- v2.0 记录相对 v1.1 的 1M、100K 封板结果，以及批大小、线程数和查询排序对吞吐的影响。 [v2.0 封板对照与实验](benchmark/v2.0experiments/README.md#封板性能对照)
-- v2.3 记录 OpenMP 默认配置下 SIFT1M 和 GIST1M 的无增删查询性能。 [v2.3 百万级查询基线](benchmark/v2.3experiments/README.md)
+实验按 v1.0 至 v2.3 归档。v2.3 基线对比了无增删时 SIFT1M 和 GIST1M 在同图、同 PCA 和同缓存配置下的吞吐与延迟。[版本索引](benchmark/README.md) · [v2.3 百万级查询基线](benchmark/v2.3experiments/README.md)
 
 ### 随机向量
 
@@ -173,7 +151,7 @@ OPENBLAS_NUM_THREADS=1 ./build/algorithm \
 
 调搜索时用 `--search-L` 设查图宽度、`--rerank-candidates` 设查图后送重排的数量、`--fp32-candidates` 设最终 FP32 精排的数量。`./run.sh` 可增量构建并运行，默认使用 `benches/datasets/sift`。脚本接受相同的命令行参数，可通过 `BUILD_DIR` 指定 CMake 构建目录。[参数配置](docs/configuration.md)
 
-将 SIFT100K 的底库、查询及对应的 ground truth 放入 `benches/datasets/sift100k`，用 `DATASET=sift100k ./run.sh` 运行以 99% Recall@10 为目标的预设。
+将 SIFT100K 的底库、查询及对应的 ground truth 放入 `benches/datasets/sift100k`，用 `DATASET=sift100k ./run.sh` 从对应预设起跑，再按实际 Recall@10 调整搜索预算。
 
 用 `--S`、`--R` 和 `--K0` 调整建图。它们分别控制每个节点的初始随机邻居数、反向边处理时的候选上限和最终邻接表的边数上限。
 
@@ -183,7 +161,7 @@ OPENBLAS_NUM_THREADS=1 ./build/algorithm \
 
 程序默认写到 `benches/results/<数据集名>/`，随机测试写到 `benches/results/random-<维度>d/`。每次生成带时间戳的报告，同时更新 `latest.txt`。可用 `RESULT_DIR` 为每个版本或每轮测试指定单独的目录。
 
-`latency_ms[i]` 是第 `i` 轮每条查询的平均毫秒数，对应 `QPS = 1000 / latency_ms[i]`。建库完成后直接开始查询计时。随机测试用 `--exact-check-queries` 指定穷举校验的查询条数，数据集模式提供 ground truth 后可用其计算 Recall@K。
+`latency_ms[i]` 是第 `i` 轮的查询总耗时除以查询条数，对应 `QPS = 1000 / latency_ms[i]`。Benchmark 从第一轮开始计时。随机模式可用 `--exact-check-queries` 指定穷举校验条数，数据集模式用 ground truth 校验全部查询。[报告字段与复测方法](benches/README.md#报告字段)
 
 图搜索的细粒度计时和计数默认关闭。定位热点时，可在 CMake 配置阶段传入 `-DRNNDESCENT_PROFILE_SEARCH=ON`。benchmark 始终记录整批查询耗时。
 

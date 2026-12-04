@@ -21,10 +21,10 @@ ctest --test-dir build/avx2 --output-on-failure --no-tests=error
 
 | CMake target | 内容 |
 |---|---|
-| `rnndescent_solution` | `Solution`、PCA 实现及传递给调用方的构建依赖 |
+| `rnndescent_solution` | C++ 查询与增删接口、索引实现及传递给调用方的构建依赖 |
 | `vector_search_app` | Benchmark 程序，输出名为 `algorithm` |
-| `rnndescent_unit_tests` | 算距、缓存、CLI、数据读取和 PCA 测试 |
-| `rnndescent_integration_tests` | 索引生命周期、多实例和召回率测试 |
+| `rnndescent_unit_tests` | 算距、缓存、候选筛选、CLI、数据读取与评估、PCA 测试 |
+| `rnndescent_integration_tests` | 索引生命周期、增删与重建、线程调度和召回率测试 |
 
 只构建程序可以在配置时传入 `-DBUILD_TESTING=OFF`。安装于自定义前缀的 OpenBLAS 或 GoogleTest 可以通过 `CMAKE_PREFIX_PATH` 提供给 CMake。所有构建选项见 [CMakeLists.txt](../CMakeLists.txt)。
 
@@ -65,7 +65,7 @@ cmake --build build/profile --target vector_search_app --parallel 4
 
 索引实现按图构建、BFS 重排和图搜索拆分。新增模块的实现文件由 `rnndescent_solution` 目标统一编译，CMake 中按 `Index Sources` 和 `Index Headers` 分组。模块职责见 [RNNDescent 模块说明](../solution/rnndescent/README.md)。
 
-计时和统计由 `SearchProfile` 模块负责，查询流程在各阶段边界记录采样。普通构建使用内联空操作，普通和计时构建共用批量搜索的 OpenMP 循环。`RNNDESCENT_PROFILE_SEARCH` 在最后一轮查询后输出累计指标。[计时实现](../solution/rnndescent/search/SearchProfile.cpp)
+计时和统计由 `SearchProfile` 模块负责。普通构建在阶段边界使用内联空操作，计时构建记录主图查询的阶段耗时和线程池或 OpenMP 的派发时间。Benchmark 在最后一轮查询后输出累计指标。观察主库精确扫描、增量区扫描等主图以外的工作时可用端到端计时或 `perf`。[计时实现](../solution/rnndescent/search/SearchProfile.cpp)
 
 | 日志 | 计量方式 | 指标 |
 |---|---|---|

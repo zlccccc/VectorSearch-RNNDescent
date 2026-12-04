@@ -69,14 +69,14 @@ BUILD_DIR=build/avx2 ./run.sh --mode random --data-size 10000 --dim 128 \
 |---|---:|---|
 | `--query-batch-size` | 0 | 每次请求最多提交多少条查询，0 提交整批 |
 | `--single-query-threads` | 1 | 同一条查询的线程数，最多 8 个 |
-| `--no-persistent-query-workers` | 关闭 | 使用 OpenMP 派发查询 |
-| `--no-reorder-query-batch` | 关闭 | 开启该选项时，批量查询按输入顺序执行 |
+| `--no-persistent-query-workers` | 未设置 | 设置后，查询并行分工由 OpenMP 派发 |
+| `--no-reorder-query-batch` | 未设置 | 设置后，批量查询按输入顺序派发 |
 
-多条查询按 `SearchConfig::num_threads` 在查询之间分工。至多 16 条且查询数超过线程数时，逐条动态分工。其余批次在每 4 条形成的块数不超过线程数时采用静态分工，块数更多时按每块 4 条动态分工。默认在 PCA 至少输出 4 维且本次至少传入 2 条查询时，索引在分流前按前四个主成分生成排序键。可用 `--no-reorder-query-batch` 按输入顺序执行查询，结果均写回原输入行。
+多条查询按 `SearchConfig::num_threads` 在查询之间分工。使用 OpenMP 派发时，至多 16 条且查询数超过线程数的批次逐条动态分工。其余批次在按 4 条分块、块数不超过线程数时采用静态分工，块数更多时按每块 4 条动态分工。默认在 PCA 至少输出 4 维且本次至少传入 2 条查询时，索引按前四个主成分生成 Morton 排序键。关闭排序可按输入顺序派发，结果均写回原输入行。
 
 单条并行与批量共用 `--search-L`、`--beam-size` 和 `--rerank-candidates`。单条并行按实际线程数分配入口区间，向上取整分摊搜索和重排宽度，并按 Top K 和区间大小限制本地宽度。每轮沿用同一个 Beam，再按本地搜索宽度限制。比如 `L=400`、`beam_size=6`、6 线程且入口充足时，每个线程从当前排名前 67 项挑选未展开节点，每轮最多处理 6 个。线程各自交回本地 Top K，最后统一去重和排序。用 `--query-batch-size 1 --single-query-threads 6` 测单条延迟时，通过 ground truth 校验所用搜索预算。
 
-单条并行和查询数不超过线程预算的小批默认共用一个常驻线程池。线程池容量取索引预留的搜索线程数，最多 32 个。Linux 使用 futex，支持无 OpenMP 绑核和 `OMP_PROC_BIND=close`，并遵循 OpenMP 线程上限。嵌套 OpenMP、动态线程数或其他绑核策略在 Linux 上由 OpenMP 派发。其他平台使用 C++ 条件变量按需唤醒工作线程，由操作系统调度线程。查询数超过线程预算的批次由 OpenMP 派发。报告中的 `search_config.persistent_query_workers` 记录请求的配置。复测 OpenMP 时使用 `--no-persistent-query-workers`。
+单条并行和查询数不超过线程预算的小批默认共用一个常驻线程池。线程池最多 32 个席位，包含调用线程。Linux 使用 futex，支持无 OpenMP 绑核和 `OMP_PROC_BIND=close`，并遵循 OpenMP 线程上限。嵌套 OpenMP、动态线程数或其他绑核策略在 Linux 上由 OpenMP 派发。其他平台使用 C++ 条件变量唤醒工作线程。查询数超过线程预算的并行批次由 OpenMP 派发。报告中的 `search_config.persistent_query_workers` 表示配置是否允许使用线程池。
 
 ### 单条并行的高级覆盖
 

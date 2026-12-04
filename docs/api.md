@@ -10,7 +10,7 @@
 | `size()` | 返回当前有效向量条数 |
 | `rebuild()` | 同步重建主索引并回收已删除数据。构建成功后替换当前索引 |
 | `search(queries, ids, topk)` | 按查询条数选择执行方式，自动将 `ids` 调整为查询条数乘 Top K |
-| `search(query_view, result_view)` | 直接写入调用方提供的 ID 和距离缓冲区，每个缓冲区须能容纳查询条数乘 Top K 项 |
+| `search(query_view, result_view)` | 直接写入调用方提供的 ID 和距离缓冲区，每个缓冲区须能容纳查询条数乘 Top K 项。该入口不更新 `distance_buffer()` |
 | `search_batch(queries, ids, topk)` | 批量调用入口，使用与 `search` 相同的查询准备与调度 |
 | `distance_buffer()` | 返回最近一次向量接口写入的距离，与 `ids` 按相同顺序排列 |
 | `reset()` | 释放当前图、量化存储、邻居池和 PCA，后续可再次 `build` |
@@ -23,7 +23,7 @@
 
 主索引量化粗排按分数保留 `fp32_refine_max` 项，默认 32，至少保留 Top K。设 `rerank_quantization = std::nullopt` 或 `fp32_refine_max = 0` 时，主索引候选直接做 FP32 精排。
 
-只传入一条时，可用 `SearchConfig::single_query_threads` 指定查图和重排算距共用的线程数，最多 8 个。传入多条时，每条查询由一个线程完成，线程预算由 `SearchConfig::num_threads` 指定。至多 16 条且查询数超过线程数时，线程逐条动态领取查询。其余批次在每 4 条形成的块数不超过线程数时用静态分工，块数更多时按每块 4 条动态分工。符合 PCA 批内排序条件的查询默认在分流前排序，可将 `SearchConfig::reorder_query_batch` 设为 `false` 以按输入顺序执行。结果始终按输入行写回。
+只传入一条时，可用 `SearchConfig::single_query_threads` 并行执行主图查找和重排，最多 8 个线程。传入多条时，主图在查询间分工，线程预算由 `SearchConfig::num_threads` 指定。符合 PCA 批内排序条件的查询默认在分流前排序，可将 `SearchConfig::reorder_query_batch` 设为 `false` 以按输入顺序派发。结果始终按输入行写回。[查询调度](configuration.md#查询调度)
 
 单条并行从同一份 `SearchConfig` 分摊 `search_L` 和 `refine_max`，每个线程沿用 `beam_size` 作为每轮展开上限。`SearchConfig::single_query_limits` 提供两项可选覆盖，分别控制每线程的 FP32 候选数和实际展开总数。索引建好后，可在两次搜索之间调用 `set_single_query_limits(candidates_per_worker, expansions_per_worker)`。[默认预算与覆盖规则](configuration.md#单条并行的高级覆盖)
 
@@ -37,7 +37,9 @@
 
 初始 ID 对应底库行号，后续 ID 单调分配，重建时保持稳定。插入整批校验后生效，成功增删后的下一次查询即可看到变化。重建失败时保留当前索引和已提交的更新。
 
-增量区按原始维度做 8 位 SIMD 初排，再按 `fp32_refine_max` 保留候选做 FP32 精排。精排预算至少为 Top K，配置为 `0` 时使用默认的 32。更新增量区后的第一次查询会重新训练并编码有效增量，后续查询复用编码。主库仍用配置的图和重排方式。删除标记过滤后候选不足时，主库对该查询行精确补齐，并在有主图时复用其 FP32 精排计算器。
+增量区按原始维度做 8 位 SIMD 初排，再按 `fp32_refine_max` 保留候选做 FP32 精排。精排预算至少为 Top K，配置为 `0` 时增量区使用默认的 32。更新增量区后的首次查询会重新训练并编码有效增量，后续查询复用编码。
+
+主库过滤已删除 ID 后，若某条查询的候选不足，就用原始 FP32 向量扫描主库的有效行。主库少于 4 行，或条数不足以训练请求的 PCA 时，也直接用 FP32 搜索。调用方提供的结果缓冲会直接接收查询结果，主图超取候选时使用索引内部复用的临时缓冲。
 
 批量维护时可先调用 `insert` 和 `erase`，最后集中调用一次 `rebuild()`。重建期间同一实例由调用方串行访问，峰值内存包含新旧两份索引。更新仅在当前进程内生效。
 
@@ -53,7 +55,7 @@ index.rebuild();
 
 ## 批量查询示例
 
-**下面的完整示例生成 256 条 32 维向量并查询其中 8 条。**
+下面的完整示例生成 256 条 32 维向量，查询其中 8 条，并直接写入预先分配的结果缓冲。
 
 ~~~cpp
 #include "solution/solution.h"
@@ -91,10 +93,11 @@ int main() {
     rnndescent::IndexRNNDescent::PCAConfig pca{true, 16};
 
     Solution index;
-    std::vector<int> ids;
+    std::vector<int> ids(query_count * topk);
+    std::vector<float> distances(query_count * topk);
     index.build(dimension, std::move(base), build, search, pca);
-    index.search_batch(queries, ids, topk);
-    const auto &distances = index.distance_buffer();
+    index.search(rnndescent::FloatMatrixView::from_vector(queries, dimension),
+                 rnndescent::SearchResultView::from_vectors(ids, distances, topk));
     for (int q = 0; q < query_count; ++q)
         std::cout << q << " " << ids[q * topk] << " " << distances[q * topk] << '\n';
     index.reset();
