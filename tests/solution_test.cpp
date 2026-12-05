@@ -20,6 +20,53 @@ namespace {
 using ::testing::HasSubstr;
 using ::testing::ThrowsMessage;
 
+TEST(SolutionTest, ReturnsOwnedResultsAndReusesCallerResults) {
+    Solution solution;
+    solution.build(1, {0, 2, 5});
+    std::vector<int> legacy_ids;
+    solution.search({2}, legacy_ids, 1);
+    EXPECT_THAT(legacy_ids, ::testing::ElementsAre(1));
+
+    const auto result = solution.search({1, 5}, 4);
+    const auto missing = std::numeric_limits<float>::infinity();
+    EXPECT_THAT(result.ids, ::testing::ElementsAre(0, 1, 2, -1, 2, 1, 0, -1));
+    EXPECT_THAT(result.distances, ::testing::ElementsAre(1, 1, 16, missing, 0, 9, 25, missing));
+    EXPECT_THAT(solution.distance_buffer(), ::testing::ElementsAre(0));
+
+    Solution::SearchResult reused;
+    solution.search({1, 5}, reused, 4);
+    EXPECT_EQ(reused.ids, result.ids);
+    EXPECT_EQ(reused.distances, result.distances);
+    solution.search({5}, reused, 1);
+    EXPECT_THAT(reused.ids, ::testing::ElementsAre(2));
+    EXPECT_THAT(reused.distances, ::testing::ElementsAre(0));
+    solution.search({}, reused, 1);
+    EXPECT_TRUE(reused.ids.empty());
+    EXPECT_TRUE(reused.distances.empty());
+    solution.reset();
+    EXPECT_EQ(result.ids[4], 2);
+    EXPECT_EQ(result.distances[5], 9);
+}
+
+TEST(SolutionTest, RejectsTooSmallResultVectorsBeforeWriting) {
+    Solution solution;
+    solution.build(1, {0, 2, 5});
+    const std::vector<float> queries{0, 5};
+    const auto query_view = rnndescent::FloatMatrixView::from_vector(queries, 1);
+    std::vector<int> ids(4, -10);
+    std::vector<float> distances(4, -10);
+    const auto result = rnndescent::SearchResultView::from_vectors(ids, distances, 2);
+
+    EXPECT_THROW(solution.search(query_view, result.slice(1)), std::runtime_error);
+    EXPECT_THROW(result.slice(2), std::runtime_error);
+    EXPECT_THAT(ids, ::testing::Each(-10));
+    EXPECT_THAT(distances, ::testing::Each(-10));
+
+    solution.search({queries.data() + 1, 1, 1}, result.slice(1));
+    EXPECT_THAT(ids, ::testing::ElementsAre(-10, -10, 2, 1));
+    EXPECT_THAT(distances, ::testing::ElementsAre(-10, -10, 0, 9));
+}
+
 TEST(MutableSolutionTest, AppliesBatchesAndPreservesIdsAcrossRebuildAndReset) {
     Solution solution;
     EXPECT_THROW(solution.insert({1.0f}), std::runtime_error);

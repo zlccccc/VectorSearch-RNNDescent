@@ -73,13 +73,21 @@ struct SearchResultView {
     static SearchResultView from_vectors(std::vector<int> &indices, std::vector<float> &distances, int topk) {
         RNNDESCENT_ASSERT_MSG(topk > 0, "search topk must be positive");
         RNNDESCENT_ASSERT_MSG(indices.size() == distances.size(), "search result vector sizes must match");
-        return SearchResultView(indices.data(), distances.data(), topk);
+        SearchResultView result(indices.data(), distances.data(), topk);
+        const auto max_rows = static_cast<std::size_t>(std::numeric_limits<int>::max());
+        result.row_capacity_ = static_cast<int>(std::min(indices.size() / topk, max_rows));
+        return result;
     }
 
     void validate() const {
         RNNDESCENT_ASSERT_MSG(indices_ != nullptr, "search result indices buffer is null");
         RNNDESCENT_ASSERT_MSG(distances_ != nullptr, "search result distance buffer is null");
         RNNDESCENT_ASSERT_MSG(topk_ > 0, "search topk must be positive");
+    }
+
+    void validate_capacity(int query_count) const {
+        RNNDESCENT_ASSERT_MSG(row_capacity_ < 0 || query_count <= row_capacity_,
+                             "search result buffers are too small for the query batch");
     }
 
     int *indices_ptr() const { return indices_; }
@@ -93,14 +101,20 @@ struct SearchResultView {
 
     SearchResultView slice(int queryid) const {
         validate();
+        RNNDESCENT_ASSERT_MSG(queryid >= 0 && (row_capacity_ < 0 || queryid < row_capacity_),
+                             "search result row is out of range");
         const auto offset = static_cast<size_t>(queryid) * topk_;
-        return SearchResultView(indices_ + offset, distances_ + offset, topk_);
+        SearchResultView result(indices_ + offset, distances_ + offset, topk_);
+        if (row_capacity_ >= 0)
+            result.row_capacity_ = row_capacity_ - queryid;
+        return result;
     }
 
   private:
     int *indices_;
     float *distances_;
     int topk_;
+    int row_capacity_ = -1; // The pointer constructor has no buffer size.
 };
 
 } // namespace rnndescent

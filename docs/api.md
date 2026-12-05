@@ -9,15 +9,21 @@
 | `erase(ids)` | 批量按 ID 删除，返回本次成功删除的条数 |
 | `size()` | 返回当前有效向量条数 |
 | `rebuild()` | 同步重建主索引并回收已删除数据。构建成功后替换当前索引 |
+| `search(queries, topk)` | 返回拥有自身存储的 `Solution::SearchResult`，其中包含 `ids` 和 `distances` |
+| `search(queries, result, topk)` | 调整并复用已有 `Solution::SearchResult` 的两块输出缓冲 |
 | `search(queries, ids, topk)` | 按查询条数选择执行方式，自动将 `ids` 调整为查询条数乘 Top K |
-| `search(query_view, result_view)` | 直接写入调用方提供的 ID 和距离缓冲区，每个缓冲区须能容纳查询条数乘 Top K 项。该入口不更新 `distance_buffer()` |
+| `search(query_view, result_view)` | 直接写入调用方提供的 ID 和距离缓冲区，每个缓冲区须能容纳查询条数乘 Top K 项 |
 | `search_batch(queries, ids, topk)` | 批量调用入口，使用与 `search` 相同的查询准备与调度 |
-| `distance_buffer()` | 返回最近一次向量接口写入的距离，与 `ids` 按相同顺序排列 |
+| `distance_buffer()` | 与只传入 `ids` 的两个查询入口配合使用，返回最近一次由这些入口写入的距离 |
 | `reset()` | 释放当前图、量化存储、邻居池和 PCA，后续可再次 `build` |
 
 原始维度为 1 至 33,286，输入元素数需能整除维度且数值有限。用 `std::move(base)` 可转移大底库的存储。Top K 需为正，有效向量不足时以 ID `-1` 和距离 `+∞` 补齐。
 
-第 `q` 条查询的第 `k` 个结果位于 `ids[q * topk + k]`，对应距离位于 `distance_buffer()[q * topk + k]`。查询调用同步完成，返回后可以复用查询缓冲。
+第 `q` 条查询的第 `k` 个结果在两块结果缓冲中的下标均为 `q * topk + k`。各查询入口共用同一套搜索调度与结果语义。查询同步完成，返回后即可复用查询缓冲。返回值形式的结果可跨后续查询和索引重置保存。
+
+`SearchResultView::from_vectors` 会记录调用方缓冲可容纳的完整结果行数，`search` 在写入前检查容量。原始指针构造的视图由调用方保证容量。视图引用的向量须保持有效，调用返回前保持其存储地址稳定。
+
+构建参数可使用 `Solution::BuildConfig`、`Solution::SearchConfig` 和 `Solution::PCAConfig`。
 
 `SearchConfig::search_L` 控制参与展开的候选排名，`SearchConfig::refine_max` 控制送入原始维度重排的候选数，两者可独立设置。`SearchConfig::graph_quantization` 选择图搜索编码，`SearchConfig::rerank_quantization` 选择原始维度粗排编码。两者均默认 `QuantizedFormat::Byte`，有对应 SIMD 内核时可设为 `QuantizedFormat::UInt4`。
 
@@ -48,14 +54,13 @@ Solution index;
 index.build(2);
 const auto ids = index.insert({1.0f, 2.0f, 3.0f, 4.0f});
 index.erase({ids.front()});
-std::vector<int> nearest;
-index.search({3.0f, 4.0f}, nearest, 1);
+const auto result = index.search({3.0f, 4.0f}, 1);
 index.rebuild();
 ```
 
 ## 批量查询示例
 
-下面的完整示例生成 256 条 32 维向量，查询其中 8 条，并直接写入预先分配的结果缓冲。
+下面的完整示例生成 256 条 32 维向量，查询其中 8 条并返回 ID 和距离。
 
 ~~~cpp
 #include "solution/solution.h"
@@ -78,28 +83,27 @@ int main() {
         coordinate = value(random);
     std::vector<float> queries(base.begin(), base.begin() + query_count * dimension);
 
-    rnndescent::RNNDescent::BuildConfig build;
+    Solution::BuildConfig build;
     build.S = 16;
     build.R = 32;
     build.K0 = 16;
     build.num_threads = 16;
-    rnndescent::RNNDescent::SearchConfig search;
+    Solution::SearchConfig search;
     search.num_initialize = 64;
     search.search_L = 48;
     search.refine_max = 48;
     search.fp32_refine_max = 32;
     search.beam_size = 4;
     search.num_threads = 16;
-    rnndescent::IndexRNNDescent::PCAConfig pca{true, 16};
+    Solution::PCAConfig pca{true, 16};
 
     Solution index;
-    std::vector<int> ids(query_count * topk);
-    std::vector<float> distances(query_count * topk);
     index.build(dimension, std::move(base), build, search, pca);
-    index.search(rnndescent::FloatMatrixView::from_vector(queries, dimension),
-                 rnndescent::SearchResultView::from_vectors(ids, distances, topk));
-    for (int q = 0; q < query_count; ++q)
-        std::cout << q << " " << ids[q * topk] << " " << distances[q * topk] << '\n';
+    const auto result = index.search(queries, topk);
+    for (int q = 0; q < query_count; ++q) {
+        const auto offset = q * topk;
+        std::cout << q << " " << result.ids[offset] << " " << result.distances[offset] << '\n';
+    }
     index.reset();
 }
 ~~~

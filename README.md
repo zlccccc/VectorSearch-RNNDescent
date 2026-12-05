@@ -47,7 +47,7 @@ OPENBLAS_NUM_THREADS=1 \
 ```cpp
 #include "solution/solution.h"
 
-#include <vector>
+#include <iostream>
 
 int main() {
     Solution index;
@@ -55,13 +55,13 @@ int main() {
     index.insert({5.0f, 6.0f});
     index.erase({0});
 
-    std::vector<int> ids;
-    index.search({5.0f, 6.0f}, ids, 1);
+    const auto result = index.search({5.0f, 6.0f}, 1);
+    std::cout << result.ids.front() << " " << result.distances.front() << '\n';
     index.rebuild();
 }
 ```
 
-`build(dimension)` 可创建空索引。上例的两条底库向量直接按 FP32 搜索。向量按行连续存储，结果不足 Top K 时以 ID `-1` 和距离 `+∞` 补齐。调用方已分配结果缓冲时，可使用视图接口直接写入 ID 和距离。[C++ 接口与链接示例](docs/api.md)
+`build(dimension)` 可创建空索引。上例返回 ID `2`、平方距离 `0`。`search(queries, topk)` 将 ID 和距离一起返回，反复查询时可传入已有的 `Solution::SearchResult` 复用内存。向量按行连续存储，结果不足 Top K 时以 ID `-1` 和距离 `+∞` 补齐。[C++ 接口与链接示例](docs/api.md)
 
 ## SIMD 与量化
 

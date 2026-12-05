@@ -6,16 +6,14 @@
 #include <utility>
 
 using rnndescent::FloatMatrixView;
-using rnndescent::IndexRNNDescent;
 using rnndescent::MutableIndex;
-using rnndescent::RNNDescent;
 using rnndescent::SearchResultView;
 
 Solution::Solution() noexcept = default;
 Solution::~Solution() = default;
 
-void Solution::build(int dimension, std::vector<float> base, const RNNDescent::BuildConfig &build_config,
-                     const RNNDescent::SearchConfig &search_config, const IndexRNNDescent::PCAConfig &pca_config) {
+void Solution::build(int dimension, std::vector<float> base, const BuildConfig &build_config,
+                     const SearchConfig &search_config, const PCAConfig &pca_config) {
     index_ = std::make_unique<MutableIndex>(dimension, std::move(base), build_config, search_config, pca_config);
     distances_.clear();
 }
@@ -41,7 +39,21 @@ std::size_t Solution::size() const {
     return index_ ? index_->size() : 0;
 }
 
+Solution::SearchResult Solution::search(const std::vector<float> &queries, int topk) {
+    SearchResult result;
+    search_vectors(queries, result.ids, result.distances, topk);
+    return result;
+}
+
+void Solution::search(const std::vector<float> &queries, SearchResult &result, int topk) {
+    search_vectors(queries, result.ids, result.distances, topk);
+}
+
 void Solution::search(const std::vector<float> &queries, std::vector<int> &ids, int topk) {
+    search_vectors(queries, ids, distances_, topk);
+}
+
+void Solution::search_vectors(const std::vector<float> &queries, std::vector<int> &ids, std::vector<float> &distances, int topk) {
     auto &index = require_index();
     if (topk <= 0)
         throw std::runtime_error("search topk must be positive");
@@ -52,13 +64,15 @@ void Solution::search(const std::vector<float> &queries, std::vector<int> &ids, 
     if (rows > static_cast<std::size_t>(std::numeric_limits<int>::max()))
         throw std::length_error("query row count exceeds the supported range");
     ids.resize(rows * topk);
-    distances_.resize(ids.size());
+    distances.resize(ids.size());
     if (rows != 0)
-        index.search({queries.data(), static_cast<int>(rows), dimension}, SearchResultView::from_vectors(ids, distances_, topk));
+        index.search({queries.data(), static_cast<int>(rows), dimension}, {ids.data(), distances.data(), topk});
 }
 
 void Solution::search(const FloatMatrixView &queries, const SearchResultView &result) {
-    require_index().search(queries, result);
+    auto &index = require_index();
+    result.validate_capacity(queries.row_count());
+    index.search(queries, result);
 }
 
 void Solution::search_batch(const std::vector<float> &queries, std::vector<int> &ids, int topk) {
